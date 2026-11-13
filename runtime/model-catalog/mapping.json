@@ -1,0 +1,69 @@
+{
+  "_comment": "Alias w proxy -> oficjalny identyfikator u dostawcy. Modele owned_by openai/anthropic o tym samym ID nie wymagaja wpisu. Brak wpisu albo \"ambiguous\": true blokuje propozycje zmian.",
+  "aliases": {
+    "claude-opus-4-6-thinking": {
+      "provider": "anthropic",
+      "id": "claude-opus-4-6"
+    },
+    "claude-sonnet-4-6": {
+      "provider": "anthropic",
+      "id": "claude-sonnet-4-6"
+    },
+    "gemini-3-flash": {
+      "provider": "google",
+      "id": "gemini-3-flash-preview"
+    },
+    "gemini-3.1-flash-lite": {
+      "provider": "google",
+      "id": "gemini-3.1-flash-lite"
+    },
+    "gemini-3.5-flash-lite": {
+      "provider": "google",
+      "id": "gemini-3.5-flash-lite"
+    },
+    "gemini-3.1-flash-image": {
+      "provider": "google",
+      "id": "gemini-3.1-flash-image"
+    },
+    "gemini-3.8-flash-high": {
+      "provider": "google",
+      "id": "gemini-3.8-flash"
+    },
+    "gpt-oss-120b-medium": {
+      "provider": "openrouter",
+      "id": "openai/gpt-oss-120b"
+    },
+    "or-glm-5.3": {
+      "provider": "openrouter",
+      "id": "z-ai/glm-5.3"
+    },
+    "or-glm-5.3-flash": {
+      "provider": "openrouter",
+      "id": "z-ai/glm-5.3-flash"
+    },
+    "or-grok-4.6": {
+      "provider": "openrouter",
+      "id": "x-ai/grok-4.6"
+    },
+    "or-kimi-k3": {
+      "provider": "openrouter",
+      "id": "moonshotai/kimi-k3"
+    },
+    "or-fable-5": {
+      "provider": "openrouter",
+      "id": "anthropic/claude-fable-5"
+    },
+    "or-deepseek-v4.1-flash-1017": {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v4.1-flash-1017"
+    },
+    "or-gemini-4-argon": {
+      "provider": "openrouter",
+      "id": "google/gemini-4-argon"
+    },
+    "or-kimi-k3.1-pro": {
+      "provider": "openrouter",
+      "id": "moonshotai/kimi-k3.1-pro"
+    }
+  }
+}

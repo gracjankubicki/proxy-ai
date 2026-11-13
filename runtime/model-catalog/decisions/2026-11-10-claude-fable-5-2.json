@@ -1,0 +1,6 @@
+{
+  "report_id": "20261110T111508229396Z",
+  "models": {
+    "claude-fable-5-2": {"action": "accept", "set": {"claude-fable-5-2": {"default_reasoning_level": "medium"}}}
+  }
+}

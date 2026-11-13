@@ -1,0 +1,1 @@
+Fixed in 41728051. Usage extraction now reports `thinking.type: "between_tools"` as the `none` level for Claude, like `disabled`. Request handling is unchanged. `TestApplyThinking_ClaudeSonnet55DisabledUsesBetweenTools` checks `ExtractTranslatedReasoningEffort` on every turned-off case.

@@ -1,0 +1,1282 @@
+From e523a7a1af60b2131b849dd8e73eb8ca58f8b991 Mon Sep 17 00:00:00 2001
+From: Gracjan Kubicki <author@example.invalid>
+Date: Tue, 20 Oct 2026 16:02:23 +0200
+Subject: [PATCH] fix(claude): keep request images inside Anthropic's size
+ limits
+
+- scale base64 PNG/JPEG images over 8000 px or 10 MB of base64
+- with more than 20 images, cap each long side at 3000 px, the limit
+  the API enforces (docs say 2000 px)
+- over 32 MB: shrink the oldest images to 1024 px JPEG, then replace
+  the oldest with a text note, never the newest image
+- reject a request that still breaks a limit after payload rules with
+  a local request-scoped 400 instead of an upstream call
+- same decisions on Execute, ExecuteStream and CountTokens
+---
+ .../executor/claude_executor_execute.go       |   4 +
+ .../executor/claude_executor_stream.go        |   4 +
+ .../executor/claude_executor_tokens.go        |   9 +
+ .../executor/claude_image_limits_test.go      | 277 +++++++++++
+ .../executor/helps/claude_image_limits.go     | 413 ++++++++++++++++
+ .../helps/claude_image_limits_test.go         | 460 ++++++++++++++++++
+ 6 files changed, 1167 insertions(+)
+ create mode 100644 internal/runtime/executor/claude_image_limits_test.go
+ create mode 100644 internal/runtime/executor/helps/claude_image_limits.go
+ create mode 100644 internal/runtime/executor/helps/claude_image_limits_test.go
+
+diff --git a/internal/runtime/executor/claude_executor_execute.go b/internal/runtime/executor/claude_executor_execute.go
+index 3d0806d4..efeb7c83 100644
+--- a/internal/runtime/executor/claude_executor_execute.go
++++ b/internal/runtime/executor/claude_executor_execute.go
+@@ -92,6 +92,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
+ 	}
+ 	webSearchSessionKey, webSearchTTL, webSearchLimit := e.claudeWebSearchResultCacheScope(ctx, from, req, opts, originalPayload)
+ 	body = helps.RestoreClaudeWebSearchResultsContext(ctx, body, webSearchSessionKey, webSearchTTL)
++	body = helps.LimitClaudeRequestImages(body)
+ 	if rebuildMidSystemMessageEnabled(e.cfg, auth) {
+ 		body = rebuildMidSystemMessagesToTopLevel(body)
+ 	}
+@@ -262,6 +263,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
+ 		}
+ 	}
+ 	// Read-only validation must observe the final configured model and messages.
++	if errImages := helps.ValidateClaudeImageLimits(bodyForUpstream); errImages != nil {
++		return resp, errImages
++	}
+ 	if errMidSystem := validateClaudeMidSystemMessageModel(bodyForUpstream, confirmedClaudeCode, isAnthropicUpstreamBase(baseURL)); errMidSystem != nil {
+ 		return resp, errMidSystem
+ 	}
+diff --git a/internal/runtime/executor/claude_executor_stream.go b/internal/runtime/executor/claude_executor_stream.go
+index 5f8b0cdc..69a03a3d 100644
+--- a/internal/runtime/executor/claude_executor_stream.go
++++ b/internal/runtime/executor/claude_executor_stream.go
+@@ -95,6 +95,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
+ 	}
+ 	webSearchSessionKey, webSearchTTL, webSearchLimit := e.claudeWebSearchResultCacheScope(ctx, from, req, opts, originalPayload)
+ 	body = helps.RestoreClaudeWebSearchResultsContext(ctx, body, webSearchSessionKey, webSearchTTL)
++	body = helps.LimitClaudeRequestImages(body)
+ 	if rebuildMidSystemMessageEnabled(e.cfg, auth) {
+ 		body = rebuildMidSystemMessagesToTopLevel(body)
+ 	}
+@@ -254,6 +255,9 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
+ 		}
+ 	}
+ 	// Read-only validation must observe the final configured model and messages.
++	if errImages := helps.ValidateClaudeImageLimits(bodyForUpstream); errImages != nil {
++		return nil, errImages
++	}
+ 	if errMidSystem := validateClaudeMidSystemMessageModel(bodyForUpstream, confirmedClaudeCode, isAnthropicUpstreamBase(baseURL)); errMidSystem != nil {
+ 		return nil, errMidSystem
+ 	}
+diff --git a/internal/runtime/executor/claude_executor_tokens.go b/internal/runtime/executor/claude_executor_tokens.go
+index 29eda087..03f5bbd5 100644
+--- a/internal/runtime/executor/claude_executor_tokens.go
++++ b/internal/runtime/executor/claude_executor_tokens.go
+@@ -58,6 +58,7 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
+ 	}
+ 	webSearchSessionKey, webSearchTTL, _ := e.claudeWebSearchResultCacheScope(ctx, from, req, opts, originalPayload)
+ 	body = helps.RestoreClaudeWebSearchResultsContext(ctx, body, webSearchSessionKey, webSearchTTL)
++	body = helps.LimitClaudeRequestImages(body)
+ 	if rebuildMidSystemMessageEnabled(e.cfg, auth) {
+ 		body = rebuildMidSystemMessagesToTopLevel(body)
+ 	}
+@@ -68,6 +69,10 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
+ 	if errValidate := validateClaudeTokenCountRequest(body); errValidate != nil {
+ 		return cliproxyexecutor.Response{}, errValidate
+ 	}
++	// Same local answer as Execute for a request Anthropic would reject.
++	if errImages := helps.ValidateClaudeImageLimits(body); errImages != nil {
++		return cliproxyexecutor.Response{}, errImages
++	}
+ 
+ 	// Custom API-key gateways without a native count_tokens contract continue to
+ 	// use the local estimator without injecting generation-only CLI instructions.
+@@ -177,6 +182,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
+ 	}
+ 	webSearchSessionKey, webSearchTTL, _ := e.claudeWebSearchResultCacheScope(ctx, from, req, opts, originalPayload)
+ 	body = helps.RestoreClaudeWebSearchResultsContext(ctx, body, webSearchSessionKey, webSearchTTL)
++	body = helps.LimitClaudeRequestImages(body)
+ 	if rebuildMidSystemMessageEnabled(e.cfg, auth) {
+ 		body = rebuildMidSystemMessagesToTopLevel(body)
+ 	}
+@@ -253,6 +259,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
+ 	}
+ 	body = helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslatedForPayload, req, opts)(body)
+ 	body = stripPromptCacheOptions(body)
++	if errImages := helps.ValidateClaudeImageLimits(body); errImages != nil {
++		return cliproxyexecutor.Response{}, errImages
++	}
+ 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+ 	if err != nil {
+ 		return cliproxyexecutor.Response{}, err
+diff --git a/internal/runtime/executor/claude_image_limits_test.go b/internal/runtime/executor/claude_image_limits_test.go
+new file mode 100644
+index 00000000..80fb78ab
+--- /dev/null
++++ b/internal/runtime/executor/claude_image_limits_test.go
+@@ -0,0 +1,277 @@
++package executor
++
++import (
++	"bytes"
++	"context"
++	"encoding/base64"
++	"image"
++	"image/png"
++	"strings"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
++	"github.com/tidwall/gjson"
++)
++
++// testPNG builds a deterministic PNG. noise=true fills it with pseudo-random
++// opaque pixels so it does not compress; alpha<255 makes it transparent.
++func testPNG(t *testing.T, w, h int, noise bool, alpha uint8) string {
++	t.Helper()
++	img := image.NewNRGBA(image.Rect(0, 0, w, h))
++	seed := uint32(2463534242)
++	for i := 0; i < len(img.Pix); i += 4 {
++		if noise {
++			seed ^= seed << 13
++			seed ^= seed >> 17
++			seed ^= seed << 5
++			img.Pix[i], img.Pix[i+1], img.Pix[i+2] = uint8(seed), uint8(seed>>8), uint8(seed>>16)
++		} else {
++			img.Pix[i], img.Pix[i+1], img.Pix[i+2] = 200, 30, 30
++		}
++		img.Pix[i+3] = alpha
++	}
++	var buf bytes.Buffer
++	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, img); err != nil {
++		t.Fatal(err)
++	}
++	return base64.StdEncoding.EncodeToString(buf.Bytes())
++}
++
++func imageBlock(mediaType, data string) string {
++	return `{"type":"image","source":{"type":"base64","media_type":"` + mediaType + `","data":"` + data + `"}}`
++}
++
++func urlImageBlock(url string) string {
++	return `{"type":"image","source":{"type":"url","url":"` + url + `"}}`
++}
++
++func claudeImagePayload(blocks ...string) []byte {
++	content := append([]string{`{"type":"text","text":"describe"}`}, blocks...)
++	return []byte(`{"model":"claude-opus-5-5","max_tokens":64,"messages":[{"role":"user","content":[` + strings.Join(content, ",") + `]}]}`)
++}
++
++func imageDims(t *testing.T, block gjson.Result) (string, int, int) {
++	t.Helper()
++	cfg, format, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Get("source.data").String())))
++	if err != nil {
++		t.Fatalf("decode %s: %v", block.Raw[:min(80, len(block.Raw))], err)
++	}
++	return format, cfg.Width, cfg.Height
++}
++
++func imagesOf(body []byte) []gjson.Result {
++	var out []gjson.Result
++	for _, message := range gjson.GetBytes(body, "messages").Array() {
++		for _, block := range message.Get("content").Array() {
++			switch block.Get("type").String() {
++			case "image":
++				out = append(out, block)
++			case "tool_result":
++				for _, inner := range block.Get("content").Array() {
++					if inner.Get("type").String() == "image" {
++						out = append(out, inner)
++					}
++				}
++			}
++		}
++	}
++	return out
++}
++
++// --- executor paths ---
++
++func imageLimitSenders() map[string]func(*ClaudeExecutor, context.Context, []byte, sdktranslator.Format) error {
++	return map[string]func(*ClaudeExecutor, context.Context, []byte, sdktranslator.Format) error{
++		"execute": func(ex *ClaudeExecutor, ctx context.Context, payload []byte, from sdktranslator.Format) error {
++			_, err := ex.Execute(ctx, midSystemAuth(), cliproxyexecutor.Request{Model: "claude-opus-5-5", Payload: payload}, cliproxyexecutor.Options{SourceFormat: from})
++			return err
++		},
++		"stream": func(ex *ClaudeExecutor, ctx context.Context, payload []byte, from sdktranslator.Format) error {
++			result, err := ex.ExecuteStream(ctx, midSystemAuth(), cliproxyexecutor.Request{Model: "claude-opus-5-5", Payload: payload}, cliproxyexecutor.Options{SourceFormat: from})
++			if err != nil {
++				return err
++			}
++			for chunk := range result.Chunks {
++				if chunk.Err != nil {
++					return chunk.Err
++				}
++			}
++			return nil
++		},
++		"count tokens": func(ex *ClaudeExecutor, ctx context.Context, payload []byte, from sdktranslator.Format) error {
++			_, err := ex.CountTokens(ctx, midSystemAuth(), cliproxyexecutor.Request{Model: "claude-opus-5-5", Payload: payload}, cliproxyexecutor.Options{SourceFormat: from})
++			return err
++		},
++		// A gateway without Anthropic's count_tokens uses the local estimator.
++		"count tokens local": func(ex *ClaudeExecutor, ctx context.Context, payload []byte, from sdktranslator.Format) error {
++			auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "key-123", "base_url": "https://gateway.example.invalid"}}
++			_, err := ex.CountTokens(ctx, auth, cliproxyexecutor.Request{Model: "claude-opus-5-5", Payload: payload}, cliproxyexecutor.Options{SourceFormat: from})
++			return err
++		},
++	}
++}
++
++func openAIImagePayload(n int, data string) []byte {
++	parts := []string{`{"type":"text","text":"describe"}`}
++	for i := 0; i < n; i++ {
++		parts = append(parts, `{"type":"image_url","image_url":{"url":"data:image/png;base64,`+data+`"}}`)
++	}
++	return []byte(`{"model":"claude-opus-5-5","max_tokens":64,"messages":[{"role":"user","content":[` + strings.Join(parts, ",") + `]}]}`)
++}
++
++func TestClaudeExecutor_ImageLimitsOnEveryPathNativeAndTranslated(t *testing.T) {
++	big := testPNG(t, 3100, 16, false, 255)
++	var native []string
++	for i := 0; i < 21; i++ {
++		native = append(native, imageBlock("image/png", big))
++	}
++	inputs := map[string]struct {
++		from    sdktranslator.Format
++		payload []byte
++	}{
++		"native":     {sdktranslator.FormatClaude, claudeImagePayload(native...)},
++		"translated": {sdktranslator.FormatOpenAI, openAIImagePayload(21, big)},
++	}
++	for inputName, input := range inputs {
++		for pathName, send := range imageLimitSenders() {
++			if pathName == "count tokens local" {
++				continue // no upstream body to inspect
++			}
++			t.Run(inputName+"/"+pathName, func(t *testing.T) {
++				upstream := &midSystemUpstream{}
++				if err := send(NewClaudeExecutor(midSystemConfig()), upstream.context(t, nil), input.payload, input.from); err != nil {
++					t.Fatal(err)
++				}
++				images := imagesOf(upstream.body)
++				if len(images) != 21 {
++					t.Fatalf("upstream images = %d", len(images))
++				}
++				for i, img := range images {
++					if _, w, _ := imageDims(t, img); w != 3000 {
++						t.Fatalf("image %d width %d, want 3000", i, w)
++					}
++				}
++			})
++		}
++	}
++}
++
++// R6 at the R3 threshold: a sweep of request sizes around 32 MiB crosses the
++// point where the oldest image is omitted. Execute and CountTokens must reach
++// the same image blocks on every point, so the auth adds nothing to the body
++// after the reduction that could push Execute over the limit.
++func TestClaudeExecutor_CountTokensReachesSameImagesAsExecuteAtBudgetBoundary(t *testing.T) {
++	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "key-123", "cloak_mode": "never"}}
++	newest := imageBlock("image/gif", "R0lGOD"+strings.Repeat("A", 1<<20))
++	build := func(oldLen int) []byte {
++		return claudeImagePayload(imageBlock("image/gif", "R0lGOD"+strings.Repeat("A", oldLen)), newest)
++	}
++	baseLen := (32 << 20) - len(build(0))
++	omitted := map[bool]bool{}
++	for _, delta := range []int{-4096, -1024, -256, -64, -16, -1, 0, 1, 16, 64, 256, 1024, 4096} {
++		payload := build(baseLen + delta)
++		var bodies [][]byte
++		for _, count := range []bool{false, true} {
++			upstream := &midSystemUpstream{}
++			ex := NewClaudeExecutor(midSystemConfig())
++			req := cliproxyexecutor.Request{Model: "claude-opus-5-5", Payload: payload}
++			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude}
++			var err error
++			if count {
++				_, err = ex.CountTokens(upstream.context(t, nil), auth, req, opts)
++			} else {
++				_, err = ex.Execute(upstream.context(t, nil), auth, req, opts)
++			}
++			if err != nil {
++				// Aneks (a): Execute fitted before the reduction and was pushed
++				// over by fields added later. Omitting the 32 MiB-sized oldest
++				// image would have left it far under the limit, so a size error
++				// means Execute decided to keep every image.
++				if !count && strings.Contains(err.Error(), "request body is") {
++					bodies = append(bodies, nil)
++					continue
++				}
++				t.Fatalf("delta %d count=%v: %v", delta, count, err)
++			}
++			bodies = append(bodies, upstream.body)
++		}
++		if bodies[0] == nil {
++			if got := len(imagesOf(bodies[1])); got != 2 {
++				t.Fatalf("delta %d: Execute kept every image but CountTokens has %d", delta, got)
++			}
++			omitted[false] = true
++			continue
++		}
++		a, b := imagesOf(bodies[0]), imagesOf(bodies[1])
++		if len(a) != len(b) {
++			t.Fatalf("delta %d: image counts %d vs %d", delta, len(a), len(b))
++		}
++		// cache_control placement differs between the two endpoints by design;
++		// the image decision is the block type and its source.
++		for i := range a {
++			if a[i].Get("source").Raw != b[i].Get("source").Raw {
++				t.Fatalf("delta %d: image %d differs between Execute and CountTokens", delta, i)
++			}
++		}
++		omitted[len(a) == 1] = true
++	}
++	if !omitted[true] || !omitted[false] {
++		t.Fatalf("sweep did not cross the threshold: %v", omitted)
++	}
++}
++
++func TestClaudeExecutor_ImageLimitErrorsLocallyAfterPayloadRules(t *testing.T) {
++	small := testPNG(t, 10, 10, false, 255)
++	huge := testPNG(t, 9000, 2, false, 255)
++	mid := testPNG(t, 3100, 16, false, 255)
++	var twenty []string
++	for i := 0; i < 20; i++ {
++		twenty = append(twenty, imageBlock("image/png", mid))
++	}
++	appendImage := func(data string) map[string]any {
++		return map[string]any{"messages.0.content.-1": map[string]any{
++			"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": data},
++		}}
++	}
++	for _, test := range []struct {
++		name    string
++		rule    map[string]any
++		payload []byte
++		want    string
++	}{
++		{"rule adds 9000 px PNG", appendImage(huge), claudeImagePayload(imageBlock("image/png", small)), "per side"},
++		{"rule adds 21st image", appendImage(small), claudeImagePayload(twenty...), "more than 20 images"},
++		{"body over 32 MB", nil, claudeImagePayload(`{"type":"text","text":"` + strings.Repeat("a", (32<<20)) + `"}`), "request body is"},
++	} {
++		for pathName, send := range imageLimitSenders() {
++			t.Run(test.name+"/"+pathName, func(t *testing.T) {
++				cfg := midSystemConfig()
++				if test.rule != nil {
++					cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: test.rule}}
++				}
++				upstream := &midSystemUpstream{}
++				err := send(NewClaudeExecutor(cfg), upstream.context(t, nil), test.payload, sdktranslator.FormatClaude)
++				if err == nil || !strings.Contains(err.Error(), test.want) {
++					t.Fatalf("err = %v, want %q", err, test.want)
++				}
++				if upstream.called {
++					t.Fatal("upstream called for a request that breaks Anthropic's limits")
++				}
++			})
++		}
++	}
++}
++
++func TestClaudeExecutor_ImagesInLimitsAreSentByteForByte(t *testing.T) {
++	data := testPNG(t, 300, 200, true, 255)
++	upstream := &midSystemUpstream{}
++	if err := imageLimitSenders()["execute"](NewClaudeExecutor(midSystemConfig()), upstream.context(t, nil), claudeImagePayload(imageBlock("image/png", data)), sdktranslator.FormatClaude); err != nil {
++		t.Fatal(err)
++	}
++	if got := imagesOf(upstream.body)[0].Get("source.data").String(); got != data {
++		t.Fatal("image in limits was modified")
++	}
++}
+diff --git a/internal/runtime/executor/helps/claude_image_limits.go b/internal/runtime/executor/helps/claude_image_limits.go
+new file mode 100644
+index 00000000..cc67bc69
+--- /dev/null
++++ b/internal/runtime/executor/helps/claude_image_limits.go
+@@ -0,0 +1,413 @@
++package helps
++
++import (
++	"bytes"
++	"encoding/base64"
++	"encoding/json"
++	"fmt"
++	"image"
++	"image/color"
++	"image/draw"
++	"image/jpeg"
++	"image/png"
++	"net/http"
++	"sort"
++	"strings"
++
++	log "github.com/sirupsen/logrus"
++	"github.com/tidwall/gjson"
++)
++
++// Anthropic vision request limits:
++// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
++//
++// The docs give 2000 px per side once a request has more than 20 images. The
++// API enforces 3000 px (measured 2026-10-20 on claude-opus-5-5 and
++// claude-haiku-4-5: 21 images at 3000 px accepted, 21 at 3001 px rejected with
++// "exceed max allowed size for many-image requests: 3000 pixels"), so the
++// enforced value is used and images between 2000 and 3000 px stay untouched.
++const (
++	claudeRequestBodyLimit      = 32 << 20 // 33 554 432 bytes of the final JSON body
++	claudeImageBase64Limit      = 10 << 20 // 10 485 760 bytes of base64 per image
++	claudeImageMaxDimension     = 8000
++	claudeManyImagesThreshold   = 20 // more than this many image blocks
++	claudeManyImagesMaxLongSide = 3000
++	claudeOversizeBodyLongSide  = 1024
++	// claudeImageMaxDecodePixels bounds the raster decoded for re-encoding
++	// (about 400 MB as RGBA). A larger image is left as it is and the final
++	// validation rejects it locally instead of risking the whole process.
++	claudeImageMaxDecodePixels = 100_000_000
++	claudeImageJPEGQuality     = 85
++)
++
++const claudeOmittedImagePlaceholder = "[image omitted by the proxy: the request would exceed Anthropic's 32 MB limit; open the file again if it is still needed]"
++
++// ClaudeImageLimitError is a local 400 for a request that Anthropic would
++// reject for its size or image dimensions. It is request scoped, so no other
++// credential is tried.
++type ClaudeImageLimitError struct {
++	msg string
++}
++
++func (e ClaudeImageLimitError) Error() string       { return e.msg }
++func (ClaudeImageLimitError) StatusCode() int       { return http.StatusBadRequest }
++func (ClaudeImageLimitError) IsRequestScoped() bool { return true }
++
++func newClaudeImageLimitError(format string, args ...any) error {
++	return ClaudeImageLimitError{msg: "invalid_request_error: request_too_large: " + fmt.Sprintf(format, args...)}
++}
++
++// claudeImageRef is one image block in request order (messages, then content,
++// then tool_result content).
++type claudeImageRef struct {
++	block    gjson.Result
++	position string
++	format   string // "png", "jpeg" or "" when not a decodable base64 PNG/JPEG
++	width    int
++	height   int
++	dataLen  int
++	newRaw   []byte // replacement block, nil when unchanged
++}
++
++func collectClaudeImageBlocks(body []byte) []*claudeImageRef {
++	var refs []*claudeImageRef
++	add := func(block gjson.Result, position string) {
++		ref := &claudeImageRef{block: block, position: position}
++		source := block.Get("source")
++		if source.Get("type").String() == "base64" {
++			data := source.Get("data").String()
++			ref.dataLen = len(data)
++			cfg, format, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
++			if err == nil && (format == "png" || format == "jpeg") {
++				ref.format, ref.width, ref.height = format, cfg.Width, cfg.Height
++			}
++		}
++		refs = append(refs, ref)
++	}
++	for i, message := range gjson.GetBytes(body, "messages").Array() {
++		for j, block := range message.Get("content").Array() {
++			switch block.Get("type").String() {
++			case "image":
++				add(block, fmt.Sprintf("messages.%d.content.%d", i, j))
++			case "tool_result":
++				for k, inner := range block.Get("content").Array() {
++					if inner.Get("type").String() == "image" {
++						add(inner, fmt.Sprintf("messages.%d.content.%d.content.%d", i, j, k))
++					}
++				}
++			}
++		}
++	}
++	return refs
++}
++
++// claudeImageRequestSize is the body size the image decisions use: the whole
++// body without its top-level stream field, the only field in which the
++// Messages and count_tokens paths can differ here. Both paths therefore reach
++// the same image blocks for the same input, and a body that fits the limit is
++// never reduced. A body over the limit by no more than the stream field is
++// left for the final validation, which rejects it locally with its size.
++func claudeImageRequestSize(body []byte) int {
++	size := len(body)
++	if value := gjson.GetBytes(body, "stream"); value.Exists() {
++		size -= len(`,"stream":`) + len(value.Raw)
++	}
++	return size
++}
++
++// LimitClaudeRequestImages keeps base64 PNG/JPEG images inside Anthropic's
++// request limits. The size decision normalizes only stream, so Execute,
++// ExecuteStream and CountTokens reach the same image blocks for the same input.
++// GIF, WebP and URL images are never re-encoded.
++func LimitClaudeRequestImages(body []byte) []byte {
++	refs := collectClaudeImageBlocks(body)
++	if len(refs) == 0 {
++		return body
++	}
++	manyImages := len(refs) > claudeManyImagesThreshold
++	for _, ref := range refs {
++		if ref.format == "" {
++			continue
++		}
++		maxLongSide := 0
++		if manyImages && max(ref.width, ref.height) > claudeManyImagesMaxLongSide {
++			maxLongSide = claudeManyImagesMaxLongSide
++		}
++		overDimension := ref.width > claudeImageMaxDimension || ref.height > claudeImageMaxDimension
++		if maxLongSide == 0 && !overDimension && ref.dataLen <= claudeImageBase64Limit {
++			continue
++		}
++		if maxLongSide == 0 {
++			maxLongSide = claudeImageMaxDimension
++		}
++		if raw, ok := reencodeClaudeImageBlock(ref, maxLongSide, false); ok {
++			ref.newRaw = raw
++		}
++	}
++
++	// Reduce only when the request is over the limit. Fields the executor adds
++	// later (cloaking, metadata) can still push a request that fits here over
++	// it; the final validation then rejects it locally with its size.
++	budget := claudeRequestBodyLimit
++	size := claudeImageRequestSize(body)
++	for _, ref := range refs {
++		if ref.newRaw != nil {
++			size += len(ref.newRaw) - len(ref.block.Raw)
++		}
++	}
++	if size > budget {
++		// Step 1: shrink PNG/JPEG images to JPEG with a 1024 px long side,
++		// oldest first, until the request fits.
++		for _, ref := range refs {
++			if size <= budget {
++				break
++			}
++			if ref.format == "" {
++				continue
++			}
++			raw, ok := reencodeClaudeImageBlock(ref, claudeOversizeBodyLongSide, true)
++			if !ok {
++				continue
++			}
++			current := len(ref.block.Raw)
++			if ref.newRaw != nil {
++				current = len(ref.newRaw)
++			}
++			if len(raw) < current {
++				size += len(raw) - current
++				ref.newRaw = raw
++			}
++		}
++		// Step 2: replace images with a text block, oldest first, never the
++		// newest one.
++		var omitted []string
++		for _, ref := range refs[:len(refs)-1] {
++			if size <= budget {
++				break
++			}
++			raw := claudeOmittedImageBlock(ref.block)
++			current := len(ref.block.Raw)
++			if ref.newRaw != nil {
++				current = len(ref.newRaw)
++			}
++			size += len(raw) - current
++			ref.newRaw = raw
++			omitted = append(omitted, ref.position)
++		}
++		if len(omitted) > 0 {
++			log.Warnf("claude executor: omitted %d image(s) to stay under Anthropic's 32 MB request limit: %s", len(omitted), strings.Join(omitted, ", "))
++		}
++	}
++	return spliceClaudeImageBlocks(body, refs)
++}
++
++func spliceClaudeImageBlocks(body []byte, refs []*claudeImageRef) []byte {
++	changed := make([]*claudeImageRef, 0, len(refs))
++	for _, ref := range refs {
++		if ref.newRaw != nil {
++			changed = append(changed, ref)
++		}
++	}
++	if len(changed) == 0 {
++		return body
++	}
++	sort.Slice(changed, func(i, j int) bool { return changed[i].block.Index < changed[j].block.Index })
++	var out bytes.Buffer
++	last := 0
++	for _, ref := range changed {
++		start := ref.block.Index
++		end := start + len(ref.block.Raw)
++		if start < last || end > len(body) || string(body[start:end]) != ref.block.Raw {
++			// Offsets do not match the body; leave it to the final validation.
++			return body
++		}
++		out.Write(body[last:start])
++		out.Write(ref.newRaw)
++		last = end
++	}
++	out.Write(body[last:])
++	return out.Bytes()
++}
++
++func claudeOmittedImageBlock(block gjson.Result) []byte {
++	out := map[string]any{"type": "text", "text": claudeOmittedImagePlaceholder}
++	if cc := block.Get("cache_control"); cc.Exists() {
++		out["cache_control"] = json.RawMessage(cc.Raw)
++	}
++	raw, _ := json.Marshal(out)
++	return raw
++}
++
++// reencodeClaudeImageBlock scales the image so its long side is at most
++// maxLongSide (never upscaling) and its base64 fits the per-image limit. PNG
++// stays PNG unless forceJPEG is set or the PNG would still be too large; JPEG
++// output uses a white background for transparent pixels.
++func reencodeClaudeImageBlock(ref *claudeImageRef, maxLongSide int, forceJPEG bool) ([]byte, bool) {
++	if int64(ref.width)*int64(ref.height) > claudeImageMaxDecodePixels {
++		return nil, false
++	}
++	data, err := base64.StdEncoding.DecodeString(ref.block.Get("source.data").String())
++	if err != nil {
++		return nil, false
++	}
++	img, _, err := image.Decode(bytes.NewReader(data))
++	if err != nil {
++		return nil, false
++	}
++	longSide := max(ref.width, ref.height)
++	target := min(longSide, maxLongSide)
++	useJPEG := forceJPEG || ref.format == "jpeg"
++	for attempt := 0; attempt < 8 && target > 0; attempt++ {
++		scaled := scaleClaudeImage(img, target)
++		var buf bytes.Buffer
++		mediaType := "image/png"
++		if useJPEG {
++			mediaType = "image/jpeg"
++			err = jpeg.Encode(&buf, claudeImageOnWhite(scaled), &jpeg.Options{Quality: claudeImageJPEGQuality})
++		} else {
++			err = png.Encode(&buf, scaled)
++		}
++		if err != nil {
++			return nil, false
++		}
++		if base64.StdEncoding.EncodedLen(buf.Len()) <= claudeImageBase64Limit {
++			return claudeImageBlockWithSource(ref.block, mediaType, base64.StdEncoding.EncodeToString(buf.Bytes())), true
++		}
++		if !useJPEG {
++			useJPEG = true
++			continue
++		}
++		target = target * 3 / 4
++	}
++	return nil, false
++}
++
++func claudeImageBlockWithSource(block gjson.Result, mediaType, data string) []byte {
++	source, _ := json.Marshal(map[string]string{"type": "base64", "media_type": mediaType, "data": data})
++	// Keep every other field (cache_control, citations) and its order.
++	var out bytes.Buffer
++	out.WriteByte('{')
++	first := true
++	wroteSource := false
++	block.ForEach(func(key, value gjson.Result) bool {
++		if !first {
++			out.WriteByte(',')
++		}
++		first = false
++		out.WriteString(key.Raw)
++		out.WriteByte(':')
++		if key.String() == "source" {
++			out.Write(source)
++			wroteSource = true
++		} else {
++			out.WriteString(value.Raw)
++		}
++		return true
++	})
++	if !wroteSource {
++		if !first {
++			out.WriteByte(',')
++		}
++		out.WriteString(`"source":`)
++		out.Write(source)
++	}
++	out.WriteByte('}')
++	return out.Bytes()
++}
++
++// scaleClaudeImage downsizes with an area average so the long side equals
++// target, returning src unchanged when it already fits. Source rows are
++// converted one output row band at a time to bound memory on large images.
++func scaleClaudeImage(src image.Image, target int) image.Image {
++	b := src.Bounds()
++	sw, sh := b.Dx(), b.Dy()
++	long := max(sw, sh)
++	if long <= target {
++		return src
++	}
++	dw := max(1, (sw*target+long/2)/long)
++	dh := max(1, (sh*target+long/2)/long)
++	out := image.NewNRGBA(image.Rect(0, 0, dw, dh))
++	var band *image.NRGBA
++	for y := 0; y < dh; y++ {
++		y0, y1 := y*sh/dh, max((y+1)*sh/dh, y*sh/dh+1)
++		rows := y1 - y0
++		if band == nil || band.Rect.Dy() < rows {
++			band = image.NewNRGBA(image.Rect(0, 0, sw, rows))
++		}
++		draw.Draw(band, image.Rect(0, 0, sw, rows), src, image.Pt(b.Min.X, b.Min.Y+y0), draw.Src)
++		for x := 0; x < dw; x++ {
++			x0, x1 := x*sw/dw, max((x+1)*sw/dw, x*sw/dw+1)
++			var r, g, bl, a, n uint64
++			for yy := 0; yy < rows; yy++ {
++				row := band.Pix[yy*band.Stride:]
++				for xx := x0; xx < x1; xx++ {
++					p := row[xx*4 : xx*4+4]
++					// Premultiply so transparent pixels do not bleed color.
++					pa := uint64(p[3])
++					r += uint64(p[0]) * pa
++					g += uint64(p[1]) * pa
++					bl += uint64(p[2]) * pa
++					a += pa
++					n++
++				}
++			}
++			o := out.Pix[y*out.Stride+x*4:]
++			if a > 0 {
++				o[0], o[1], o[2] = uint8(r/a), uint8(g/a), uint8(bl/a)
++			}
++			o[3] = uint8(a / n)
++		}
++	}
++	return out
++}
++
++// claudeImageOnWhite composites transparent pixels over white for JPEG output
++// without copying the image. Opaque sources are returned as they are.
++func claudeImageOnWhite(src image.Image) image.Image {
++	if o, ok := src.(interface{ Opaque() bool }); ok && o.Opaque() {
++		return src
++	}
++	return onWhiteImage{src}
++}
++
++type onWhiteImage struct{ image.Image }
++
++func (onWhiteImage) ColorModel() color.Model { return color.RGBAModel }
++
++func (m onWhiteImage) At(x, y int) color.Color {
++	r, g, b, a := m.Image.At(x, y).RGBA()
++	const full = 0xffff
++	return color.RGBA64{
++		R: uint16(r + (full - a)),
++		G: uint16(g + (full - a)),
++		B: uint16(b + (full - a)),
++		A: full,
++	}
++}
++
++// ValidateClaudeImageLimits checks the final body against Anthropic's request
++// limits after payload rules ran, so a request that would be rejected fails
++// locally without an upstream attempt.
++func ValidateClaudeImageLimits(body []byte) error {
++	if len(body) > claudeRequestBodyLimit {
++		return newClaudeImageLimitError("request body is %d bytes, Anthropic accepts at most %d bytes", len(body), claudeRequestBodyLimit)
++	}
++	refs := collectClaudeImageBlocks(body)
++	manyImages := len(refs) > claudeManyImagesThreshold
++	for _, ref := range refs {
++		if ref.dataLen > claudeImageBase64Limit && (ref.format != "" || ref.block.Get("source.media_type").String() == "image/png" || ref.block.Get("source.media_type").String() == "image/jpeg") {
++			return newClaudeImageLimitError("image at %s is %d bytes of base64, Anthropic accepts at most %d bytes", ref.position, ref.dataLen, claudeImageBase64Limit)
++		}
++		if ref.format == "" {
++			continue
++		}
++		if ref.width > claudeImageMaxDimension || ref.height > claudeImageMaxDimension {
++			return newClaudeImageLimitError("image at %s is %dx%d px, Anthropic accepts at most %d px per side", ref.position, ref.width, ref.height, claudeImageMaxDimension)
++		}
++		if manyImages && max(ref.width, ref.height) > claudeManyImagesMaxLongSide {
++			return newClaudeImageLimitError("image at %s is %dx%d px in a request with %d images, Anthropic accepts at most %d px per side when a request has more than %d images", ref.position, ref.width, ref.height, len(refs), claudeManyImagesMaxLongSide, claudeManyImagesThreshold)
++		}
++	}
++	return nil
++}
+diff --git a/internal/runtime/executor/helps/claude_image_limits_test.go b/internal/runtime/executor/helps/claude_image_limits_test.go
+new file mode 100644
+index 00000000..88af4775
+--- /dev/null
++++ b/internal/runtime/executor/helps/claude_image_limits_test.go
+@@ -0,0 +1,460 @@
++package helps
++
++import (
++	"bytes"
++	"encoding/base64"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"hash/crc32"
++	"image"
++	"image/color"
++	"image/jpeg"
++	"image/png"
++	"net/http"
++	"strings"
++	"testing"
++
++	"github.com/tidwall/gjson"
++)
++
++// testPNG builds a deterministic PNG. noise=true fills it with pseudo-random
++// opaque pixels so it does not compress; alpha<255 makes it transparent.
++func testPNG(t testing.TB, w, h int, noise bool, alpha uint8) string {
++	t.Helper()
++	img := image.NewNRGBA(image.Rect(0, 0, w, h))
++	seed := uint32(2463534242)
++	for i := 0; i < len(img.Pix); i += 4 {
++		if noise {
++			seed ^= seed << 13
++			seed ^= seed >> 17
++			seed ^= seed << 5
++			img.Pix[i], img.Pix[i+1], img.Pix[i+2] = uint8(seed), uint8(seed>>8), uint8(seed>>16)
++		} else {
++			img.Pix[i], img.Pix[i+1], img.Pix[i+2] = 200, 30, 30
++		}
++		img.Pix[i+3] = alpha
++	}
++	var buf bytes.Buffer
++	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, img); err != nil {
++		t.Fatal(err)
++	}
++	return base64.StdEncoding.EncodeToString(buf.Bytes())
++}
++
++func imageBlock(mediaType, data string) string {
++	return `{"type":"image","source":{"type":"base64","media_type":"` + mediaType + `","data":"` + data + `"}}`
++}
++
++func urlImageBlock(url string) string {
++	return `{"type":"image","source":{"type":"url","url":"` + url + `"}}`
++}
++
++func claudeImagePayload(blocks ...string) []byte {
++	content := append([]string{`{"type":"text","text":"describe"}`}, blocks...)
++	return []byte(`{"model":"claude-opus-5-5","max_tokens":64,"messages":[{"role":"user","content":[` + strings.Join(content, ",") + `]}]}`)
++}
++
++func imageDims(t *testing.T, block gjson.Result) (string, int, int) {
++	t.Helper()
++	cfg, format, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Get("source.data").String())))
++	if err != nil {
++		t.Fatalf("decode %s: %v", block.Raw[:min(80, len(block.Raw))], err)
++	}
++	return format, cfg.Width, cfg.Height
++}
++
++func imagesOf(body []byte) []gjson.Result {
++	var out []gjson.Result
++	for _, ref := range collectClaudeImageBlocks(body) {
++		out = append(out, ref.block)
++	}
++	return out
++}
++
++func TestLimitClaudeImages_OverDimensionPNGIsScaledAndStaysPNG(t *testing.T) {
++	body := LimitClaudeRequestImages(claudeImagePayload(imageBlock("image/png", testPNG(t, 8400, 20, false, 255))))
++	format, w, h := imageDims(t, imagesOf(body)[0])
++	if format != "png" || w != 8000 || h != 19 {
++		t.Fatalf("got %s %dx%d, want png 8000x19", format, w, h)
++	}
++	if gjson.GetBytes(body, "messages.0.content.1.source.media_type").String() != "image/png" {
++		t.Fatalf("media_type changed: %s", gjson.GetBytes(body, "messages.0.content.1.source").Raw[:120])
++	}
++}
++
++func TestLimitClaudeImages_OverTenMegabytesIsReencodedUnderLimit(t *testing.T) {
++	data := testPNG(t, 1900, 1900, true, 255) // ~14 MB base64
++	if len(data) <= claudeImageBase64Limit {
++		t.Fatalf("fixture too small: %d", len(data))
++	}
++	body := LimitClaudeRequestImages(claudeImagePayload(imageBlock("image/png", data)))
++	got := imagesOf(body)[0].Get("source.data").String()
++	if len(got) > claudeImageBase64Limit {
++		t.Fatalf("base64 = %d, want <= %d", len(got), claudeImageBase64Limit)
++	}
++	if err := ValidateClaudeImageLimits(body); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestLimitClaudeImages_ManyImagesCapLongSideAt3000IncludingToolResults(t *testing.T) {
++	big := testPNG(t, 3100, 16, false, 255)
++	var blocks []string
++	for i := 0; i < 20; i++ {
++		blocks = append(blocks, imageBlock("image/png", big))
++	}
++	payload := []byte(`{"model":"claude-opus-5-5","max_tokens":64,"messages":[` +
++		`{"role":"user","content":[` + strings.Join(blocks, ",") + `]},` +
++		`{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"view","input":{}}]},` +
++		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":[` + imageBlock("image/png", big) + `]}]}]}`)
++	body := LimitClaudeRequestImages(payload)
++	images := imagesOf(body)
++	if len(images) != 21 {
++		t.Fatalf("images = %d", len(images))
++	}
++	for i, img := range images {
++		if _, w, _ := imageDims(t, img); w != 3000 {
++			t.Fatalf("image %d width = %d, want 3000", i, w)
++		}
++	}
++	if err := ValidateClaudeImageLimits(body); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestLimitClaudeImages_TwentyImagesAndOtherTypesUntouched(t *testing.T) {
++	t.Run("21 images at exactly 3000 px stay byte for byte", func(t *testing.T) {
++		edge := imageBlock("image/png", testPNG(t, 3000, 16, false, 255))
++		var blocks []string
++		for i := 0; i < 21; i++ {
++			blocks = append(blocks, edge)
++		}
++		payload := claudeImagePayload(blocks...)
++		if got := LimitClaudeRequestImages(payload); !bytes.Equal(got, payload) {
++			t.Fatal("images at the enforced many-image limit were modified")
++		}
++		if err := ValidateClaudeImageLimits(payload); err != nil {
++			t.Fatal(err)
++		}
++	})
++	big := testPNG(t, 3100, 16, false, 255)
++	gif := imageBlock("image/gif", "R0lGODlhAQABAAAAACw=")
++	url := urlImageBlock("https://example.com/a.png")
++	var blocks []string
++	for i := 0; i < 18; i++ {
++		blocks = append(blocks, imageBlock("image/png", big))
++	}
++	// 20 image blocks: no many-image rule, every block stays byte for byte.
++	payload := claudeImagePayload(append(blocks, gif, url)...)
++	if got := LimitClaudeRequestImages(payload); !bytes.Equal(got, payload) {
++		t.Fatal("request with 20 images in limits was modified")
++	}
++	// The 21st block (a GIF) triggers the rule for PNG/JPEG; GIF and URL stay.
++	payload = claudeImagePayload(append(blocks, gif, url, gif)...)
++	body := LimitClaudeRequestImages(payload)
++	images := imagesOf(body)
++	if images[18].Raw != gif || images[19].Raw != url || images[20].Raw != gif {
++		t.Fatalf("GIF or URL block changed: %s %s", images[18].Raw, images[19].Raw)
++	}
++	if _, w, _ := imageDims(t, images[0]); w != 3000 {
++		t.Fatalf("PNG width = %d, want 3000", w)
++	}
++}
++
++func TestLimitClaudeImages_IsDeterministic(t *testing.T) {
++	payload := claudeImagePayload(imageBlock("image/png", testPNG(t, 8100, 300, true, 128)))
++	a := LimitClaudeRequestImages(payload)
++	b := LimitClaudeRequestImages(append([]byte(nil), payload...))
++	if !bytes.Equal(a, b) {
++		t.Fatal("same input produced different bytes")
++	}
++}
++
++func TestReencodeClaudeImage_TransparentPNGToJPEGGetsWhiteBackground(t *testing.T) {
++	body := claudeImagePayload(imageBlock("image/png", testPNG(t, 64, 64, false, 0)))
++	ref := collectClaudeImageBlocks(body)[0]
++	raw, ok := reencodeClaudeImageBlock(ref, claudeOversizeBodyLongSide, true)
++	if !ok {
++		t.Fatal("re-encode failed")
++	}
++	block := gjson.ParseBytes(raw)
++	if block.Get("source.media_type").String() != "image/jpeg" {
++		t.Fatalf("media_type = %s", block.Get("source.media_type").String())
++	}
++	data, _ := base64.StdEncoding.DecodeString(block.Get("source.data").String())
++	img, _, err := image.Decode(bytes.NewReader(data))
++	if err != nil {
++		t.Fatal(err)
++	}
++	r, g, b, _ := img.At(10, 10).RGBA()
++	if r>>8 < 250 || g>>8 < 250 || b>>8 < 250 {
++		t.Fatalf("pixel = %d,%d,%d, want white", r>>8, g>>8, b>>8)
++	}
++	_ = color.White
++}
++
++// fakeGIF is undecodable base64 labelled GIF: the proxy never measures GIFs,
++// so it can only be replaced, never shrunk.
++func fakeGIF(size int) string {
++	return "R0lGOD" + strings.Repeat("A", size-6)
++}
++
++func TestLimitClaudeImages_OversizeBodyShrinksOldestFirst(t *testing.T) {
++	noisy := testPNG(t, 1600, 1600, true, 255) // ~10 MB base64 each
++	if len(noisy) > claudeImageBase64Limit {
++		t.Fatalf("fixture over per-image limit: %d", len(noisy))
++	}
++	payload := claudeImagePayload(imageBlock("image/png", noisy), imageBlock("image/png", noisy), imageBlock("image/png", noisy), imageBlock("image/png", noisy))
++	body := LimitClaudeRequestImages(payload)
++	if claudeImageRequestSize(body) > claudeRequestBodyLimit {
++		t.Fatalf("shared size %d still over budget", claudeImageRequestSize(body))
++	}
++	images := imagesOf(body)
++	format, w, _ := imageDims(t, images[0])
++	if format != "jpeg" || w != 1024 {
++		t.Fatalf("oldest image = %s %dpx, want jpeg 1024", format, w)
++	}
++	if images[3].Get("source.data").String() != noisy {
++		t.Fatal("newest image changed although older ones were enough")
++	}
++	if strings.Contains(string(body), claudeOmittedImagePlaceholder) {
++		t.Fatal("placeholder used although shrinking was enough")
++	}
++}
++
++func TestLimitClaudeImages_OversizeBodyOmitsOldestButNeverNewest(t *testing.T) {
++	gif := fakeGIF(9 << 20)
++	payload := claudeImagePayload(
++		`{"type":"image","source":{"type":"base64","media_type":"image/gif","data":"`+gif+`"},"cache_control":{"type":"ephemeral"}}`,
++		imageBlock("image/gif", gif), imageBlock("image/gif", gif), imageBlock("image/gif", gif))
++	body := LimitClaudeRequestImages(payload)
++	content := gjson.GetBytes(body, "messages.0.content").Array()
++	if content[1].Get("text").String() != claudeOmittedImagePlaceholder || content[1].Get("cache_control.type").String() != "ephemeral" {
++		t.Fatalf("oldest = %s", content[1].Raw)
++	}
++	if content[4].Get("type").String() != "image" {
++		t.Fatal("newest image was omitted")
++	}
++	if claudeImageRequestSize(body) > claudeRequestBodyLimit {
++		t.Fatalf("still over budget: %d", claudeImageRequestSize(body))
++	}
++	// A later turn with more history keeps degrading from the oldest.
++	if again := LimitClaudeRequestImages(body); !bytes.Equal(again, body) {
++		t.Fatal("result is not stable when applied again")
++	}
++}
++
++func TestValidateClaudeImageLimits_Boundaries(t *testing.T) {
++	if err := ValidateClaudeImageLimits(make([]byte, claudeRequestBodyLimit)); err != nil {
++		t.Fatalf("body at the limit rejected: %v", err)
++	}
++	err := ValidateClaudeImageLimits(make([]byte, claudeRequestBodyLimit+1))
++	var scoped interface{ IsRequestScoped() bool }
++	var status interface{ StatusCode() int }
++	if err == nil || !errors.As(err, &scoped) || !errors.As(err, &status) || status.StatusCode() != http.StatusBadRequest {
++		t.Fatalf("err = %v, want request-scoped 400", err)
++	}
++	if !strings.Contains(err.Error(), fmt.Sprint(claudeRequestBodyLimit+1)) || !strings.Contains(err.Error(), fmt.Sprint(claudeRequestBodyLimit)) {
++		t.Fatalf("message lacks size and limit: %v", err)
++	}
++}
++
++func testJPEG(t testing.TB, w, h int) string {
++	t.Helper()
++	img := image.NewRGBA(image.Rect(0, 0, w, h))
++	for i := 0; i < len(img.Pix); i += 4 {
++		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 20, 120, 220, 255
++	}
++	var buf bytes.Buffer
++	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
++		t.Fatal(err)
++	}
++	return base64.StdEncoding.EncodeToString(buf.Bytes())
++}
++
++func TestLimitClaudeImages_JPEGInputStaysJPEG(t *testing.T) {
++	body := LimitClaudeRequestImages(claudeImagePayload(imageBlock("image/jpeg", testJPEG(t, 8200, 40))))
++	format, w, _ := imageDims(t, imagesOf(body)[0])
++	if format != "jpeg" || w != 8000 {
++		t.Fatalf("got %s %d px, want jpeg 8000", format, w)
++	}
++	if got := gjson.GetBytes(body, "messages.0.content.1.source.media_type").String(); got != "image/jpeg" {
++		t.Fatalf("media_type = %s", got)
++	}
++	small := claudeImagePayload(imageBlock("image/jpeg", testJPEG(t, 300, 200)))
++	if got := LimitClaudeRequestImages(small); !bytes.Equal(got, small) {
++		t.Fatal("JPEG in limits was modified")
++	}
++}
++
++// Later turns: the history grows and a new newest image arrives. Degradation
++// continues from the oldest image, the new newest one is kept, and an image
++// omitted inside a tool_result becomes a text block there.
++func TestLimitClaudeImages_OversizeHistoryGrowsAcrossTurns(t *testing.T) {
++	gif := fakeGIF(9 << 20)
++	turn := func(images int) []byte {
++		msgs := []string{}
++		for i := 0; i < images; i++ {
++			msgs = append(msgs,
++				`{"role":"assistant","content":[{"type":"tool_use","id":"tu`+fmt.Sprint(i)+`","name":"screenshot","input":{}}]}`,
++				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu`+fmt.Sprint(i)+`","content":[`+imageBlock("image/gif", gif)+`]}]}`)
++		}
++		return []byte(`{"model":"claude-opus-5-5","max_tokens":64,"messages":[{"role":"user","content":"start"},` + strings.Join(msgs, ",") + `]}`)
++	}
++	placeholders := func(body []byte) []int {
++		var at []int
++		for i, ref := range gjson.GetBytes(body, "messages").Array() {
++			for _, block := range ref.Get("content").Array() {
++				for _, inner := range block.Get("content").Array() {
++					if inner.Get("type").String() == "text" && inner.Get("text").String() == claudeOmittedImagePlaceholder {
++						at = append(at, i)
++					}
++				}
++			}
++		}
++		return at
++	}
++	three := LimitClaudeRequestImages(turn(3))
++	four := LimitClaudeRequestImages(turn(4))
++	if got := placeholders(three); len(got) != 0 {
++		t.Fatalf("3 images (27 MB) need no omission, got placeholders at %v", got)
++	}
++	got := placeholders(four)
++	if len(got) != 1 || got[0] != 2 {
++		t.Fatalf("4 images: placeholders at %v, want only the oldest tool_result (message 2)", got)
++	}
++	images := imagesOf(four)
++	if len(images) != 3 || images[len(images)-1].Get("source.data").String() != gif {
++		t.Fatal("the new newest image must stay")
++	}
++	if ValidateClaudeImageLimits(four) != nil {
++		t.Fatal("result does not fit")
++	}
++}
++
++// pngHeaderOnly returns a PNG whose header claims w x h. Only DecodeConfig can
++// read it, which is all the guard must ever do with such an image.
++func pngHeaderOnly(t *testing.T, w, h int) string {
++	t.Helper()
++	raw, _ := base64.StdEncoding.DecodeString(testPNG(t, 1, 1, false, 255))
++	binary.BigEndian.PutUint32(raw[16:20], uint32(w))
++	binary.BigEndian.PutUint32(raw[20:24], uint32(h))
++	binary.BigEndian.PutUint32(raw[29:33], crc32.ChecksumIEEE(raw[12:29]))
++	return base64.StdEncoding.EncodeToString(raw)
++}
++
++func TestLimitClaudeImages_RasterTooLargeToDecodeIsLeftForValidation(t *testing.T) {
++	payload := claudeImagePayload(imageBlock("image/png", pngHeaderOnly(t, 30000, 30000)))
++	if got := LimitClaudeRequestImages(payload); !bytes.Equal(got, payload) {
++		t.Fatal("an image above the decode bound must not be decoded or changed")
++	}
++	if err := ValidateClaudeImageLimits(payload); err == nil || !strings.Contains(err.Error(), "30000x30000") {
++		t.Fatalf("err = %v, want local rejection naming the size", err)
++	}
++}
++
++// Large raster: 8100 x 8100 PNG (above 8000 px) decoded and scaled once.
++func BenchmarkLimitClaudeImages_LargeRaster(b *testing.B) {
++	img := image.NewNRGBA(image.Rect(0, 0, 8100, 8100))
++	for i := 0; i < len(img.Pix); i += 4 {
++		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = uint8(i>>10), uint8(i>>4), 90, 255
++	}
++	var buf bytes.Buffer
++	if err := png.Encode(&buf, img); err != nil {
++		b.Fatal(err)
++	}
++	payload := claudeImagePayload(imageBlock("image/png", base64.StdEncoding.EncodeToString(buf.Bytes())))
++	b.ReportMetric(float64(len(payload)), "body_bytes")
++	b.ResetTimer()
++	for i := 0; i < b.N; i++ {
++		out := LimitClaudeRequestImages(payload)
++		if bytes.Equal(out, payload) {
++			b.Fatal("image was not scaled")
++		}
++	}
++}
++
++// fitGIFPayload returns a request with an old and a newest GIF whose byte
++// length is exactly claudeRequestBodyLimit+delta. stream is the raw value of
++// the stream field or "" for none.
++func fitGIFPayload(t testing.TB, stream string, delta int) []byte {
++	t.Helper()
++	newest := imageBlock("image/gif", fakeGIF(1<<20))
++	streamField := ""
++	if stream != "" {
++		streamField = `"stream":` + stream + `,`
++	}
++	build := func(oldLen int) []byte {
++		return []byte(`{"model":"claude-opus-5-5","max_tokens":64,` + streamField + `"messages":[{"role":"user","content":[{"type":"text","text":"describe"},` +
++			imageBlock("image/gif", fakeGIF(oldLen)) + `,` + newest + `]}]}`)
++	}
++	base := build(1 << 20)
++	payload := build((1 << 20) + claudeRequestBodyLimit + delta - len(base))
++	if len(payload) != claudeRequestBodyLimit+delta {
++		t.Fatalf("fixture len %d, want %d", len(payload), claudeRequestBodyLimit+delta)
++	}
++	return payload
++}
++
++func TestLimitClaudeImages_R3BoundaryStartsOnlyAboveLimit(t *testing.T) {
++	omittedOldest := func(body []byte) bool {
++		content := gjson.GetBytes(body, "messages.0.content").Array()
++		if content[2].Get("type").String() != "image" {
++			t.Fatal("newest image lost")
++		}
++		return content[1].Get("text").String() == claudeOmittedImagePlaceholder
++	}
++	for _, stream := range []string{"", "true", "false"} {
++		streamLen := 0
++		if stream != "" {
++			streamLen = len(`,"stream":` + stream)
++		}
++		t.Run("stream="+stream, func(t *testing.T) {
++			// A body that fits is never reduced, whatever its stream field.
++			for _, delta := range []int{-1, 0} {
++				payload := fitGIFPayload(t, stream, delta)
++				if got := LimitClaudeRequestImages(payload); !bytes.Equal(got, payload) {
++					t.Fatalf("delta %d: body within 32 MiB was modified", delta)
++				}
++			}
++			// Over the limit by at most the stream field: left for U1.
++			if stream != "" {
++				payload := fitGIFPayload(t, stream, streamLen)
++				if got := LimitClaudeRequestImages(payload); !bytes.Equal(got, payload) {
++					t.Fatal("body over the limit only by its stream field was reduced")
++				}
++				if ValidateClaudeImageLimits(payload) == nil {
++					t.Fatal("U1 did not reject the oversize body")
++				}
++			}
++			// One byte more than that: the oldest image is replaced.
++			if !omittedOldest(LimitClaudeRequestImages(fitGIFPayload(t, stream, streamLen+1))) {
++				t.Fatal("oldest image not replaced above the limit")
++			}
++		})
++	}
++}
++
++// Large raster inside a request of about 30 MiB: the image is scaled and the
++// rest of the body is copied once.
++func BenchmarkLimitClaudeImages_LargeRasterBody30MiB(b *testing.B) {
++	img := image.NewNRGBA(image.Rect(0, 0, 8100, 8100))
++	for i := 0; i < len(img.Pix); i += 4 {
++		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = uint8(i>>10), uint8(i>>4), 90, 255
++	}
++	var buf bytes.Buffer
++	if err := png.Encode(&buf, img); err != nil {
++		b.Fatal(err)
++	}
++	raster := imageBlock("image/png", base64.StdEncoding.EncodeToString(buf.Bytes()))
++	filler := `{"type":"text","text":"` + strings.Repeat("a", (30<<20)-len(raster)) + `"}`
++	payload := claudeImagePayload(raster, filler)
++	b.ReportMetric(float64(len(payload)), "body_bytes")
++	b.ResetTimer()
++	for i := 0; i < b.N; i++ {
++		if out := LimitClaudeRequestImages(payload); bytes.Equal(out, payload) {
++			b.Fatal("image was not scaled")
++		}
++	}
++}
+-- 
+2.54.0 (Apple Git-157)
+

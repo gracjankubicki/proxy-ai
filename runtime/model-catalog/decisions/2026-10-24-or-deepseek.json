@@ -1,0 +1,14 @@
+{
+  "report_id": "20261024T202335657365Z",
+  "models": {
+    "or-deepseek-v4.1-flash-1017": {
+      "action": "accept",
+      "set": {
+        "or-deepseek-v4.1-flash-1017": {
+          "supported_reasoning_levels": ["low", "high", "max"],
+          "default_reasoning_level": "high"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "report_id": "20261026T184118798025Z",
+  "models": {
+    "gpt-6.1-terra": {
+      "action": "accept",
+      "set": {
+        "codex-1/gpt-6.1-terra": {"default_reasoning_level": "medium"},
+        "codex-2/gpt-6.1-terra": {"default_reasoning_level": "medium"},
+        "gpt-6.1-terra": {"default_reasoning_level": "medium"}
+      }
+    }
+  }
+}

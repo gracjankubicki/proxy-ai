@@ -1,0 +1,223 @@
+plugins:
+    enabled: true
+    configs:
+        claude-responses-replay:
+            # Wylaczony 2026-10-19: upstream v8.0.34 obsluguje replay Codex->Claude sam
+            # (pomiar: ten sam prompt cache 90.9%, wyniki web search przez
+            # client.codex.web-search-result-cache). Wlaczenie z powrotem: true.
+            enabled: false
+            state_file: "/root/.cli-proxy-api/.cliproxy-state/claude-responses-replay-plugin.json"
+            legacy_state_file: "/root/.cli-proxy-api/.cliproxy-state/claude-thinking-replay.json"
+            # 24h zamiast 4h: rozmowa zostawiona na noc traci caly cache podpisow i
+            # pierwsza kolejna tura z reasoning + function_call dostaje 400.
+            # Gorna granica wynika z pomiaru: persistLocked serializuje caly cache przy
+            # kazdej turze, a koszt rosnie liniowo (ok. 8ms na MB). Przy 24h to ok.
+            # 20-30ms na ture; 48h i wiecej zaczyna byc odczuwalne.
+            ttl: "24h"
+        codex-token-usage:
+            enabled: true
+            priority: 120
+            quota_trigger_enabled: false
+            scheduler_session_affinity_enabled: true
+            account_protection_enabled: false
+            model_price_auto_update_enabled: true
+            usage_retention_days: 90
+            quota_trigger_retention_days: 30
+            request_detail_retention_days: 30
+        cpa-apply-patch:
+            enabled: true
+            models:
+                - "*"
+            tools:
+                - "apply_patch"
+routing:
+    strategy: "round-robin"
+    session-affinity: true
+    session-affinity-ttl: "1h"
+    session-affinity-rebind-on: "quota"
+    session-affinity-state-file: ".cliproxy-state/session-affinity.state"
+    retry:
+        request-retry: 3
+        max-retry-credentials: 0
+        max-retry-interval: 30
+    cooldown:
+        disable-cooling: false
+config-version: 8
+client:
+    codex:
+        # Codex odsyla web_search_call bez wynikow; proxy przechowuje oryginalne wyniki
+        # Claude per sesja i wstawia je z powrotem (upstream 9d453bc0, nasz #6753/#6758).
+        # Tydzien od ostatniego uzycia i 8192 wyszukiwan (decyzja uzytkownika 2026-10-19);
+        # upstream nie ma trybu bez limitu (0 = domyslne 24h / 1024).
+        web-search-result-cache:
+            enabled: true
+            ttl: "168h"
+            limit: 8192
+            state-file: ".cliproxy-state/claude-web-search-results.state"
+        optimize-multi-agent-v2: true
+access:
+    api-keys:
+        - "<client-api-key>"
+server:
+    host: "0.0.0.0"
+    port: 8317
+    tls:
+        enable: false
+    discovery:
+        service-type: _ai-gateway._tcp
+        subtypes:
+            - _chat-completions
+            - _responses
+            - _messages
+            - _generate-content
+            - _interactions
+credentials:
+    concurrency:
+        cpa-heartbeat-timeout: 3s
+        cpa-cancel-bound: 5s
+        reclaim-grace: 5s
+        cleanup-interval: 5s
+        release-flush-interval: 250ms
+        release-max-backoff: 2s
+        busy-retry-min: 250ms
+        busy-retry-max: 1s
+        max-limit: 1000000
+    in-flight:
+        snapshot-interval: 2s
+        stale-after: 10s
+        max-part-bytes: 262144
+        max-part-count: 64
+        max-revision-bytes: 16777216
+        max-aggregate-groups: 100000
+        max-details: 10000
+        max-string-bytes: 256
+        staging-retention: 1m
+management:
+    allow-remote: true
+    # Docker przekazuje hosta jako adres bridge; port hosta pozostaje wyłącznie loopback.
+    secret-key: "<bcrypt hash of management key>"
+    disable-control-panel: false
+    disable-auto-update-panel: true
+oauth:
+    auth-dir: "/root/.cli-proxy-api"
+    providers:
+        aistudio:
+            ws-auth: true
+    excluded-models:
+        claude:
+            - "claude-3-5-haiku-20241022"
+            - "claude-3-7-sonnet-20250219"
+            - "claude-haiku-4-5-20251001"
+            - "claude-opus-4-1-20250805"
+            - "claude-opus-4-20250514"
+            - "claude-opus-4-5-20251101"
+            - "claude-opus-4-6"
+            - "claude-sonnet-4-20250514"
+            - "claude-sonnet-4-5-20250929"
+            - "claude-sonnet-4-6"
+observability:
+    logs:
+        debug: false
+    pprof:
+        enable: false
+        addr: "127.0.0.1:8316"
+    usage:
+        usage-statistics-enabled: false
+        redis-usage-queue-retention-seconds: 60
+upstream:
+    claude:
+        tool-search: true
+requests:
+    payload:
+        override-raw:
+            - models:
+                - name: or-deepseek-*
+              params:
+                provider: '{"order":["inference-net","relace","fireworks"],"allow_fallbacks":true,"ignore":["deepseek","alibaba","baidu","siliconflow"],"data_collection":"deny"}'
+        filter:
+            - models:
+                - name: or-*
+                  protocol: ""
+                  headers: {}
+                  from-protocol: ""
+                  match: []
+                  not-match: []
+                  exist: []
+                  not-exist: []
+              params:
+                - tools.#(function.name%"mcp__codex_apps__*")#
+                - tools.#(function.name%"mcp__gitlab_review__*")#
+api-keys:
+    openai-compatibility:
+        - name: OpenRouter
+          base-url: https://openrouter.ai/api/v1
+          models:
+            - name: z-ai/glm-5.3
+              alias: or-glm-5.3
+              thinking:
+                levels:
+                    - low
+                    - high
+                    - max
+              max-context-length: 1048576
+            - name: z-ai/glm-5.3-flash
+              alias: or-glm-5.3-flash
+              thinking:
+                levels:
+                    - low
+                    - high
+                    - max
+              max-context-length: 1048576
+            - name: x-ai/grok-4.6
+              alias: or-grok-4.6
+              thinking:
+                levels:
+                    - low
+                    - medium
+                    - high
+                    - xhigh
+              max-context-length: 500000
+            - name: moonshotai/kimi-k3
+              alias: or-kimi-k3
+              thinking:
+                levels:
+                    - low
+                    - high
+                    - max
+              max-context-length: 1048576
+            - name: anthropic/claude-fable-5
+              alias: or-fable-5
+              thinking:
+                levels:
+                    - low
+                    - medium
+                    - high
+                    - xhigh
+                    - max
+              max-context-length: 1000000
+            - name: deepseek/deepseek-v4.1-flash-1017
+              alias: or-deepseek-v4.1-flash-1017
+              thinking:
+                levels:
+                    - low
+                    - high
+                    - max
+              max-context-length: 1048576
+            - name: google/gemini-4-argon
+              alias: or-gemini-4-argon
+              thinking:
+                levels:
+                    - low
+                    - medium
+                    - high
+              max-context-length: 1048576
+            - name: moonshotai/kimi-k3.1-pro
+              alias: or-kimi-k3.1-pro
+              thinking:
+                levels:
+                    - low
+                    - high
+                    - max
+              max-context-length: 1048576
+          keys:
+            - api-key: "<openrouter-api-key>"

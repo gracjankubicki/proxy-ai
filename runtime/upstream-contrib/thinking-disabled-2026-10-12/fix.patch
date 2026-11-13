@@ -1,0 +1,111 @@
+diff --git a/internal/registry/models/models.json b/internal/registry/models/models.json
+index 396fc3a6..61d6dc21 100644
+--- a/internal/registry/models/models.json
++++ b/internal/registry/models/models.json
+@@ -235,7 +235,7 @@
+       "thinking": {
+         "min": 1024,
+         "max": 128000,
+-        "zero_allowed": true,
++        "zero_allowed": false,
+         "levels": [
+           "low",
+           "medium",
+@@ -265,7 +265,7 @@
+       "thinking": {
+         "min": 1024,
+         "max": 128000,
+-        "zero_allowed": true,
++        "zero_allowed": false,
+         "levels": [
+           "low",
+           "medium",
+@@ -296,7 +296,7 @@
+       "context_length": 1000000,
+       "max_completion_tokens": 128000,
+       "thinking": {
+-        "zero_allowed": true,
++        "zero_allowed": false,
+         "dynamic_allowed": true,
+         "levels": [
+           "low",
+diff --git a/internal/thinking/validate.go b/internal/thinking/validate.go
+index 1be8db48..4342c166 100644
+--- a/internal/thinking/validate.go
++++ b/internal/thinking/validate.go
+@@ -167,10 +167,19 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
+ 	}
+ 
+ 	if config.Mode == ModeNone && toFormat == "claude" {
+-		// Claude supports explicit disable via thinking.type="disabled".
+-		// Keep Budget=0 so applier can omit budget_tokens.
+-		config.Budget = 0
+-		config.Level = ""
++		if !support.ZeroAllowed && len(support.Levels) > 0 {
++			// Adaptive-only Claude models (for example claude-opus-5-5) reject
++			// thinking.type="disabled". Like other models that cannot be
++			// disabled, fall back to the lowest supported level.
++			config.Mode = ModeLevel
++			config.Budget = 0
++			config.Level = ThinkingLevel(support.Levels[0])
++		} else {
++			// Claude supports explicit disable via thinking.type="disabled".
++			// Keep Budget=0 so applier can omit budget_tokens.
++			config.Budget = 0
++			config.Level = ""
++		}
+ 	} else {
+ 		switch config.Mode {
+ 		case ModeBudget, ModeAuto, ModeNone:
+diff --git a/internal/thinking/claude_disabled_fallback_test.go b/internal/thinking/claude_disabled_fallback_test.go
+new file mode 100644
+index 00000000..936f4141
+--- /dev/null
++++ b/internal/thinking/claude_disabled_fallback_test.go
+@@ -0,0 +1,46 @@
++package thinking_test
++
++import (
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
++	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/claude"
++	"github.com/tidwall/gjson"
++)
++
++// Anthropic rejects thinking.type="disabled" on claude-opus-5-5, claude-fable-5 and
++// claude-fable-5-1 ("Use thinking.type.adaptive and output_config.effort"). Turning
++// thinking off must fall back to adaptive thinking at the lowest level there, and keep
++// the explicit disabled block on models that accept it.
++func TestApplyThinking_ClaudeDisabledFallsBackOnAdaptiveOnlyModels(t *testing.T) {
++	tests := []struct {
++		model        string
++		wantThinking string
++		wantEffort   string
++	}{
++		{model: "claude-opus-5-5", wantThinking: "adaptive", wantEffort: "low"},
++		{model: "claude-fable-5", wantThinking: "adaptive", wantEffort: "low"},
++		{model: "claude-fable-5-1", wantThinking: "adaptive", wantEffort: "low"},
++		{model: "claude-opus-5", wantThinking: "disabled"},
++		{model: "claude-opus-4-8", wantThinking: "disabled"},
++		{model: "claude-haiku-4-5-20251001", wantThinking: "disabled"},
++	}
++	for _, tt := range tests {
++		t.Run(tt.model, func(t *testing.T) {
++			body := `{"model":"` + tt.model + `","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`
++			out, err := thinking.ApplyThinking([]byte(body), tt.model, "claude", "claude", "claude")
++			if err != nil {
++				t.Fatalf("ApplyThinking: %v", err)
++			}
++			if got := gjson.GetBytes(out, "thinking.type").String(); got != tt.wantThinking {
++				t.Fatalf("thinking.type = %q, want %q; body=%s", got, tt.wantThinking, out)
++			}
++			if got := gjson.GetBytes(out, "output_config.effort").String(); got != tt.wantEffort {
++				t.Fatalf("output_config.effort = %q, want %q; body=%s", got, tt.wantEffort, out)
++			}
++			if tt.wantThinking == "disabled" && gjson.GetBytes(out, "thinking.budget_tokens").Exists() {
++				t.Fatalf("disabled thinking carries budget_tokens: %s", out)
++			}
++		})
++	}
++}

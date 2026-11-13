@@ -1,0 +1,32 @@
+# Secrets, accounts and local state never leave this machine.
+.DS_Store
+__pycache__/
+/.idea/
+/.playwright-cli/
+
+# CLIProxyAPI source lives in its own repo (fork branch local/vX.Y.Z).
+/core/
+/backups/
+
+/management-center/node_modules/
+/management-center/dist/
+/plugins/claude-responses-replay/claude-responses-replay
+*.so
+*.so.next
+
+# runtime: only the compose file, the config template, upstream contribution
+# scripts/patches, model catalog mapping/decisions and test scripts are public.
+/runtime/*
+!/runtime/docker-compose.yml
+!/runtime/config.example.yaml
+!/runtime/upstream-contrib/
+/runtime/upstream-contrib/**/*.log
+!/runtime/model-catalog/
+/runtime/model-catalog/*
+!/runtime/model-catalog/mapping.json
+!/runtime/model-catalog/decisions/
+!/runtime/logs/
+/runtime/logs/**
+!/runtime/logs/**/
+!/runtime/logs/**/*.py
+!/runtime/logs/**/*.sh

@@ -1,0 +1,175 @@
+{
+  "report_id": "20261020T084856217857Z",
+  "models": {
+    "gemini-3.1-pro-low": {
+      "action": "remove"
+    },
+    "gemini-3.6-flash-high": {
+      "action": "remove"
+    },
+    "gemini-3.7-flash-high": {
+      "action": "remove"
+    },
+    "gemini-pro-agent": {
+      "action": "remove"
+    },
+    "gpt-5.3-codex-spark": {
+      "action": "remove"
+    },
+    "gemini-3.5-flash-lite": {
+      "action": "exclude"
+    },
+    "claude-opus-4-6-thinking": {
+      "action": "exclude"
+    },
+    "claude-sonnet-4-6": {
+      "action": "exclude"
+    },
+    "gemini-3-flash": {
+      "action": "exclude"
+    },
+    "gemini-3.1-flash-image": {
+      "action": "exclude"
+    },
+    "codex-auto-review": {
+      "action": "exclude",
+      "only": [
+        "codex-1/codex-auto-review",
+        "codex-2/codex-auto-review"
+      ]
+    },
+    "claude-fable-5-1": {
+      "action": "accept",
+      "set": {
+        "claude-fable-5-1": {
+          "default_reasoning_level": "medium"
+        }
+      }
+    },
+    "claude-haiku-5-5": {
+      "action": "accept",
+      "keep": [
+        "context_window"
+      ]
+    },
+    "claude-fable-5": {
+      "action": "accept",
+      "keep": [
+        "default_reasoning_level"
+      ]
+    },
+    "claude-opus-4-7": {
+      "action": "exclude"
+    },
+    "claude-opus-4-8": {
+      "action": "exclude"
+    },
+    "claude-opus-5": {
+      "action": "accept",
+      "keep": [
+        "default_reasoning_level"
+      ]
+    },
+    "claude-sonnet-5": {
+      "action": "accept",
+      "keep": [
+        "default_reasoning_level"
+      ]
+    },
+    "claude-sonnet-5-5": {
+      "action": "accept",
+      "keep": [
+        "default_reasoning_level"
+      ]
+    },
+    "gpt-6.1-sol": {
+      "action": "accept",
+      "set": {
+        "gpt-6.1-sol": {
+          "default_reasoning_level": "medium"
+        },
+        "codex-1/gpt-6.1-sol": {
+          "default_reasoning_level": "medium"
+        }
+      }
+    },
+    "gpt-5.6-sol": {
+      "action": "accept",
+      "set": {
+        "gpt-5.6-sol": {
+          "default_reasoning_level": "medium"
+        }
+      }
+    },
+    "or-fable-5": {
+      "action": "accept",
+      "keep": [
+        "supported_reasoning_levels",
+        "default_reasoning_level"
+      ]
+    },
+    "or-glm-5.3": {
+      "action": "accept",
+      "keep": [
+        "supported_reasoning_levels",
+        "default_reasoning_level"
+      ]
+    },
+    "or-glm-5.3-flash": {
+      "action": "accept",
+      "keep": [
+        "supported_reasoning_levels",
+        "default_reasoning_level"
+      ]
+    },
+    "or-grok-4.6": {
+      "action": "accept",
+      "keep": [
+        "supported_reasoning_levels",
+        "default_reasoning_level"
+      ]
+    },
+    "or-kimi-k3": {
+      "action": "accept",
+      "keep": [
+        "supported_reasoning_levels",
+        "default_reasoning_level"
+      ]
+    },
+    "gpt-oss-120b-medium": {
+      "action": "accept",
+      "keep": [
+        "supported_reasoning_levels",
+        "default_reasoning_level"
+      ]
+    },
+    "gemini-3.1-flash-lite": {
+      "action": "accept",
+      "keep": [
+        "supported_reasoning_levels",
+        "default_reasoning_level"
+      ]
+    },
+    "claude-opus-5-5": {
+      "action": "accept"
+    },
+    "gemini-3.8-flash-high": {
+      "action": "accept"
+    },
+    "gpt-5.6-luna": {
+      "action": "accept"
+    },
+    "gpt-5.6-terra": {
+      "action": "accept"
+    },
+    "gpt-6-astra": {
+      "action": "accept"
+    },
+    "gpt-6-luna": {
+      "action": "accept"
+    },
+    "gpt-6-sol": {
+      "action": "accept"
+    }
+  }
+}
