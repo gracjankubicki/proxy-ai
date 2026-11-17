@@ -1,24 +1,24 @@
 services:
   cliproxyapi:
-    image: cliproxyapi-local:v8.0.69
+    image: cliproxyapi-local:v8.0.75-account-discovery
     build:
       context: ../core
       dockerfile: Dockerfile
       args:
-        VERSION: v8.0.44
-        COMMIT: 1f917e77
-        BUILD_DATE: "2026-10-26T17:10:31Z"
+        VERSION: v8.0.75-account-discovery
+        COMMIT: 245de7bc1a4fe20b136506eb70f7c7c64f4082df
+        BUILD_DATE: 2026-11-17T19:45:47Z
     container_name: cliproxyapi-local
     environment:
       TZ: Europe/Warsaw
       MANAGEMENT_STATIC_PATH: /CLIProxyAPI/static/management.html
     ports:
-      - "127.0.0.1:8317:8317"
-      - "127.0.0.1:1455:1455"
+      - 127.0.0.1:8317:8317
+      - 127.0.0.1:1455:1455
       - "[::1]:1455:1455"
-      - "127.0.0.1:54545:54545"
+      - 127.0.0.1:54545:54545
       - "[::1]:54545:54545"
-      - "127.0.0.1:51121:51121"
+      - 127.0.0.1:51121:51121
       - "[::1]:51121:51121"
     volumes:
       - ./config.yaml:/CLIProxyAPI/config.yaml:rw
@@ -27,5 +27,4 @@ services:
       - ./plugins:/CLIProxyAPI/plugins
       - ./static:/CLIProxyAPI/static:ro
     restart: unless-stopped
-    # Graceful stop lets the proxy flush session-affinity and web search result state files.
     stop_grace_period: 30s

@@ -3,7 +3,239 @@
 Trwały lokalny workspace dla zmodyfikowanego CLIProxyAPI i pluginu
 `claude-responses-replay`.
 
-## Aktualny status
+## Pobranie na drugi komputer
+
+Projekt składa się z dwóch repozytoriów. `proxy-ai` zawiera panel, skrypty,
+źródła pluginu, Compose i dokumentację; `core/` to osobny checkout forka
+CLIProxyAPI z lokalnymi poprawkami. Dokładna wersja core jest zapisana
+w `core-source.json`.
+
+```bash
+git clone https://github.com/gracjankubicki/proxy-ai.git
+cd proxy-ai
+git clone --branch codex/runtime-account-discovery --single-branch \
+  https://github.com/gracjankubicki/CLIProxyAPI.git core
+git -C core checkout --detach 245de7bc1a4fe20b136506eb70f7c7c64f4082df
+```
+
+Te komendy pobierają kod wersji uruchomionej 2026-11-17. Ścieżki w Compose
+są względne, więc katalog projektu może znajdować się w innym miejscu.
+Samo pobranie kodu nie uruchamia proxy i nie wymaga dostępu do danych tego Maca.
+
+Klucze, tokeny OAuth, prywatny config, bazy, cache, lokalny katalog modeli
+i binarne pluginy nie są publikowane w Git. Na nowej instalacji trzeba utworzyć
+własny `runtime/config.yaml` na podstawie `runtime/config.example.yaml`,
+uzupełnić klucze, przygotować panel/pluginy i zalogować konta OAuth.
+Compose buduje serwer z `core/`. Pluginy muszą odpowiadać architekturze obrazu;
+obecny `scripts/build-plugin.sh` przygotowuje Linux ARM64 i wymaga dostępnych
+artefaktów `cpa-apply-patch` oraz `codex-token-usage`. Skrypty recreate i historyczne
+rollouty wymagają istniejącego runtime'u — nie są instalatorem na pustej maszynie.
+Alias zsh `codex-models-up` i ustawienia klienta w `~/.codex/config.toml` są
+lokalnymi ustawieniami komputera; na nowej maszynie należy je ustawić ponownie.
+
+## Aktualny status — 2026-11-17
+
+Aktywnie działa `cliproxyapi-local:v8.0.75-account-discovery`, zbudowane na
+commicie `245de7bc1a4fe20b136506eb70f7c7c64f4082df` (upstream `v8.0.75`,
+wcześniejsze lokalne poprawki i discovery modeli/parametrów kont). Po zgodzie
+użytkownika przełączono produkcję 2026-11-17 o 21:20:34 czasu Warszawy.
+Główny checkout `core/` jest na tym samym commicie, na gałęzi
+`codex/runtime-account-discovery`. Pierwszą instalację wykonano 2026-11-13 na v8.0.69.
+
+- API: `http://127.0.0.1:8317/v1`.
+- Panel: `http://127.0.0.1:8317/management.html`; lokalny build przeszedł
+  437 testów, lint, typecheck i build.
+- Oddzielne klucze: `runtime/api-key.txt` oraz `runtime/management-key.txt`
+  (oba z uprawnieniami `0600`, wykluczone z Git).
+- Aktywne pluginy Linux ARM64: `cpa-apply-patch` `0.4.4` (build z tagu
+  `v0.4.4`, testy PASS) i `codex-token-usage` `0.1.43` (zweryfikowana suma
+  SHA-256 oficjalnego archiwum). Replay pozostaje wyłączony zgodnie z szablonem.
+- Aktywne są trzy konta OAuth: jedno Codex i dwa Claude. Katalog Codexa
+  udostępnia 20 widocznych modeli czatu, w tym GPT-6.2 Sol i GPT-6.2 Astra.
+  Kontrola produkcyjna `/v1/responses` potwierdziła odpowiedzi `OK` dla
+  Claude Haiku 5.5 i GPT-6.2 Sol, zarówno zwykłe, jak i strumieniowe.
+  Lokalny katalog Codexa został zsynchronizowany z aktywnym serwerem.
+
+Stan kontenera:
+
+```bash
+docker compose -p cliproxyapi -f runtime/docker-compose.yml ps
+```
+
+Sekcje opisują stan na wskazaną datę. Wcześniejsze obrazy i wyniki testów
+zachowano w opisach historycznych. Do pierwszego startu nie użyto
+`recreate-proxy.sh`, który wymaga istniejącego runtime'u i artefaktów rollbacku.
+
+### Katalogi kont i parametry modeli — wdrożone 2026-11-17
+
+Źródła lokalnej zmiany są w worktree
+`runtime/candidates/account-model-discovery/core` na gałęzi
+`codex/account-model-discovery`, z zachowaniem poprawek v8.0.75. Nie jest to
+aktualizacja upstreamu do v8.0.76.
+
+Proxy pobiera oficjalny katalog osobno dla każdego aktywnego konta OAuth
+Codex/OpenAI i Claude. Wspólna lista zawiera unikalne identyfikatory, a routing
+zachowuje powiązanie modelu z kontami, na których ten model występuje. Zachowane
+są wykluczenia, aliasy, ustawienia modeli, pluginy i stany cooldownów.
+
+Dane źródłowe obejmują kontekst domyślny i maksymalny, limit odpowiedzi, poziomy
+rozumowania, jego domyślny poziom oraz modalności i deklarowane możliwości.
+Panel pokazuje parametry każdego konta. Brak wartości w odpowiedzi dostawcy
+jest oznaczony `—`; nie jest zastępowany zmyślonym limitem. Wspólne metadane
+stosują najmniejsze znane limity i część wspólną dostępnych poziomów rozumowania.
+Ręczne ustawienia użytkownika nadal obowiązują.
+
+Zweryfikowane dane konta: GPT-6.2 Sol ma kontekst `500000` / `872000`,
+a GPT-6.2 Astra `272000` / `872000`. OpenAI nie podało limitu odpowiedzi.
+Oba modele obsługują `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, domyślnie
+`low`. Limity Claude są pobierane z `max_input_tokens` i `max_tokens`.
+
+Synchronizacja działa przy uruchomieniu, przy dołączeniu konta, co trzy godziny
+i po ręcznym żądaniu. Cache jest utrwalony w lokalnym KV. Błąd sieci lub
+autoryzacji zachowuje ostatni poprawny katalog; poprawna pusta lista wycofuje
+modele konta. Nowy lub zmieniony model wymaga sprawdzenia strumieniowania,
+wywołania funkcji i kontynuacji po jej wyniku. Wynik jest zapisywany wraz
+z zakresem, datą i fingerprintem; zmiana parametrów unieważnia wynik testu.
+Modele odziedziczone z istniejącej definicji mają status `known`, który sam
+w sobie nie oznacza testu inferencji. Konta w cooldownie nie są testowane.
+
+Ręczne odświeżanie:
+
+- Panel: **Management Center Info → Available Models → Sync account models**.
+  Rozwijana sekcja pod przyciskiem pokazuje parametry i weryfikację per konto.
+- Terminal: istniejący alias `codex-models-up`. Najpierw odświeża katalogi kont,
+  następnie pobiera katalog klienta i testuje nowe/zmienione modele w prawdziwym
+  Codexie: `apply_patch`, terminal, web search i MCP. Niezmienione modele korzystają
+  z poprzednich wyników. Katalog jest publikowany atomowo po powodzeniu kontroli.
+  Testy korzystają z tymczasowych repozytoriów i generują zapytania do dostawców.
+- API administracyjne: `POST /v8/management/models/accounts/refresh` oraz
+  `GET /v8/management/models/accounts`; te same ścieżki istnieją pod `/v0/management`.
+
+Przycisk odświeża katalog serwera. Lokalny plik katalogu Codexa aktualizuje alias.
+Po jego zmianie należy ponownie uruchomić klienta Codex, aby załadował metadane.
+Nie wymaga to restartu komputera.
+
+Walidacja kandydata: pełne testy Go, testy `-race` discovery/rejestru/integracji
+serwisu, 437 testów panelu wraz z lint/typecheck/build i pięć testów skryptu.
+Prawdziwy klient `codex-cli 0.169.0` potwierdził 20/20 widocznych modeli;
+ponowny sync wykorzystał wszystkie 20 zapisanych wyników. Przycisk i parametry
+sprawdzono w przeglądarce. Nie jest to gwarancja działania każdej funkcji,
+poziomu reasoning lub rozmiaru kontekstu — limity pochodzą z metadanych dostawcy.
+
+Dowody: `runtime/candidates/account-model-discovery/validation-summary.json`
+oraz `runtime/logs/codex-proxy-integration/20261117T192525Z/results.json`.
+
+Wdrożenie po zgodzie użytkownika potwierdziło trzy aktywne konta bez błędów,
+20 modeli czatu, poprawne parametry nowych GPT, oba pluginy oraz zgodność
+lokalnego katalogu. Synchronizacja wykorzystała wszystkie 20 zapisanych wyników
+testów Codexa. Porty, mounty i klucze pozostały zachowane; produkcyjnych kont
+ani KV nie zastępowano kopiami testowymi. Kontener kandydata zatrzymano,
+a jednorazowe zadanie launchd usunięto po sukcesie.
+Raporty: `runtime/logs/account-model-discovery/activation-result.json` i
+`production-check.json`. Backup:
+`runtime/backups/account-model-discovery-20261117T202034Z/`.
+Obraz rollbacku: `cliproxyapi-local:rollback-before-account-discovery-20261117`.
+
+### Upgrade do v8.0.75 — wdrożony 2026-11-16
+
+Po tym wdrożeniu proxy korzystało z wcześniej przetestowanego obrazu
+`cliproxyapi-local:v8.0.75`, zbudowanego z upstreamu `c19787b2` i lokalnych poprawek na commicie
+`bb9274f8ae462af57987017e412f089fc80ae6d3`. Źródła są w osobnym worktree
+`runtime/candidates/v8.0.75-upgrade/core`, na gałęzi
+`codex/v8.0.75-preserve-local`; główny checkout `core/` również przełączono
+na przetestowany commit. Wszystkie 73 ścieżki oryginalnego patcha zachowano.
+Dodatkowa zmiana dotyczy testu `Retry-After`, którego stare oczekiwanie
+odtworzono jako błędne także na czystym upstreamie; test sprawdza teraz
+zgodność nagłówka z faktycznym terminem odzyskania puli. Kod cooldownu nie
+został zmieniony.
+
+Końcowa walidacja: build serwera i obrazu, pełne `go test ./... -count=1`
+(106 pakietów PASS), plugin replay wraz z `-race`, panel (437 testów, lint,
+typecheck, build) i 58 kontroli na izolowanym kontenerze. Testy live obejmują
+Claude i Codex, SSE, dwuturowy WebSocket, signed reasoning i tool-loop,
+`apply_patch`, historię web search w formacie Codexa oraz odtworzenie wyników
+wyszukiwania po restarcie kandydata. Przy domyślnym lokalnym KV wyniki search
+są przechowywane w `auth/kv.db`; plik JSON jest ścieżką zapasową. Katalog
+kandydata zachowuje wszystkie 28 aktywnych modeli.
+
+Pierwszy pełny przebieg miał również pojedyncze niepowodzenie testu WebSocket.
+Później sam test przeszedł 20 powtórzeń, cały pakiet i końcowy pełny zestaw
+przeszły, a dwie tury prawdziwego WebSocket sprawdzono osobno. Nie zmieniano
+z tego powodu logiki WebSocket.
+
+Artefakty: `runtime/candidates/v8.0.75-upgrade/manifest.json`, przygotowany
+`docker-compose.prepared.yml` i dowody w `runtime/logs/upgrade-v8.0.75/`.
+Kontener izolowany usunięto; potwierdzono niezmienione ID/start kontenera
+produkcyjnego, obraz, porty, mounty oraz sumy konfiguracji, panelu i pluginów.
+Rollback image:
+`cliproxyapi-local:rollback-v8.0.69-before-v8.0.75-20261116`; kopie konfiguracji,
+pluginów i panelu są w `runtime/backups/upgrade-v8.0.75/`.
+
+Po zgodzie użytkownika „dobra restartujemy” aktywowano dokładnie przetestowany
+obraz `sha256:02e5df174c51c067a287501ad59d9fdfa4bcdd209853d0a37e8859fa84c1f50b`.
+Nowy kontener wystartował 2026-11-16 o 19:46:57 UTC (20:46:57 lokalnie).
+Readiness i testy produkcyjne potwierdziły 28 modeli, aktywne konta Codex i
+Claude, oba aktywne pluginy, odpowiedzi non-stream oraz SSE obu dostawców,
+`RestartCount=0` i zachowane porty/mounty. Konfiguracja, panel i aktywne pluginy
+zachowały wcześniejsze sumy SHA-256. Rollout wykonano jednorazowym zadaniem
+launchd z `KeepAlive=false`; zadanie usunięto po potwierdzeniu sukcesu.
+Dowody: `activation-result.json`, `activation.log` i
+`production-stream-check.json` w `runtime/logs/upgrade-v8.0.75/`.
+
+### Codex przez lokalne proxy — 2026-11-16
+
+Właściwa konfiguracja użytkownika `/Users/taqie/.codex/config.toml` wybiera
+provider `proxy_ai` pod `http://127.0.0.1:8317/v1`, protokół Responses oraz
+WebSocket dla modeli, które go obsługują. Domyślny model to nadal
+`gpt-6.1-sol`, reasoning `xhigh`; pozostałe wcześniejsze ustawienia zachowano.
+Autoryzacja odczytuje istniejący `runtime/api-key.txt` poleceniem `/bin/cat`;
+klucz nie jest zapisany w konfiguracji Codexa.
+
+W proxy włączono `client.codex.enable-apply-patch: true` przez hot reload.
+Wszystkie 18 widocznych modeli czatu (8 GPT i 10 Claude) reklamuje natywne
+`apply_patch` w formacie freeform. Modele obrazowe pozostają poza listą czatu.
+
+Codex korzysta z katalogu `runtime/model-catalog/codex-models.json`.
+W zainstalowanym `codex-cli 0.169.0-alpha.11.1` tryb Responses Lite pomijał
+narzędzia w żądaniach GPT: rzeczywisty test web search kończył się informacją
+o braku narzędzia. Katalog zachowuje metadane proxy, ale ustawia
+`use_responses_lite=false`; porównanie żądań potwierdziło przywrócenie schematów
+narzędzi, a wyszukiwanie GPT zaczęło działać. Nie zmieniono `tool_mode`.
+Lokalny katalog ma pierwszeństwo przed automatycznym pobieraniem katalogu.
+Po zmianie modeli lub aktualizacji klienta należy odświeżyć go i ponownie
+uruchomić Codexa:
+
+```bash
+python3 scripts/sync-codex-model-catalog.py
+```
+
+Skrypt pobiera katalog z aktywnego proxy z wersją zainstalowanego klienta,
+sprawdza unikalność modeli i dostępność `apply_patch`, a plik publikuje atomowo.
+W razie błędu poprzedni katalog pozostaje dostępny. Powtarzalny test prawdziwego
+klienta Codex działa w tymczasowych repozytoriach:
+
+```bash
+python3 scripts/test-codex-proxy-integration.py --web-search
+python3 scripts/test-codex-proxy-integration.py --mcp
+```
+
+Końcowy wynik: 18/18 modeli wykonało natywny patch, zwróciło dokładne
+`AFTER\n` przez terminal, użyło natywnego web search i obsłużyło MCP wraz
+z powrotem wyniku do modelu. MCP sprawdzono na izolowanym narzędziu tylko do
+odczytu, jawnie dopuszczonym w konfiguracji testu; ustawienia uprawnień
+użytkownika pozostały bez zmian. Zbiorczy raport:
+`runtime/logs/codex-proxy-integration/validation-summary.json`.
+To weryfikacja wskazanych operacji w prawdziwym kliencie CLI; nie obejmuje
+wszystkich poziomów reasoning, compaction, obrazów ani interfejsu desktopowego.
+
+Kopie konfiguracji sprzed integracji są w
+`runtime/backups/codex-proxy-integration-20261116T195616Z/`.
+Dowody testów i odczytu właściwej konfiguracji klienta są w
+`runtime/logs/codex-proxy-integration/`. Nowy proces klienta odczytuje ustawienia;
+otwarta aplikacja desktopowa wymaga ponownego uruchomienia. Nie zamykano jej
+w trakcie aktywnej rozmowy.
+
+## Historia poprzedniej instalacji
 
 2026-09-11 źródła `core/` przeniesiono na dokładny upstreamowy tag `v7.2.157`
 (`09a29bd345bc44c473abe7fd07859e32df2ea543`) i połączono z pełnym lokalnym

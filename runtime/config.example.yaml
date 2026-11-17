@@ -31,6 +31,11 @@ plugins:
             tools:
                 - "apply_patch"
 routing:
+    # Wymaga lokalnego builda z discovery (przygotowany 2026-11-17).
+    account-model-discovery:
+        enabled: true
+        refresh-seconds: 10800
+        verify-new-models: true
     strategy: "round-robin"
     session-affinity: true
     session-affinity-ttl: "1h"
@@ -45,6 +50,7 @@ routing:
 config-version: 8
 client:
     codex:
+        enable-apply-patch: true
         # Codex odsyla web_search_call bez wynikow; proxy przechowuje oryginalne wyniki
         # Claude per sesja i wstawia je z powrotem (upstream 9d453bc0, nasz #6753/#6758).
         # Tydzien od ostatniego uzycia i 8192 wyszukiwan (decyzja uzytkownika 2026-10-19);

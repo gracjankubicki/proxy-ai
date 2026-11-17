@@ -4,7 +4,7 @@ __pycache__/
 /.idea/
 /.playwright-cli/
 
-# CLIProxyAPI source lives in its own repo (fork branch local/vX.Y.Z).
+# CLIProxyAPI source lives in its own repo; its pinned revision is in core-source.json.
 /core/
 /backups/
 

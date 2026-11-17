@@ -2,6 +2,23 @@
   width: 100%;
 }
 
+.modelActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $spacing-sm;
+}
+
+.accountModelDetails {
+  margin-block: $spacing-md;
+  summary { cursor: pointer; }
+}
+
+.modelParameterTable {
+  overflow-x: auto;
+  table { width: 100%; min-width: 960px; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: $spacing-sm; text-align: left; border-bottom: 1px solid var(--border-color); }
+}
+
 .pageTitle {
   font-size: 28px;
   font-weight: 700;

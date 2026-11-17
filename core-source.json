@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/gracjankubicki/CLIProxyAPI.git",
+  "branch": "codex/runtime-account-discovery",
+  "commit": "245de7bc1a4fe20b136506eb70f7c7c64f4082df",
+  "version": "v8.0.75-account-discovery"
+}

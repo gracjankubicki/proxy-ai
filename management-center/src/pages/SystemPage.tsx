@@ -12,7 +12,7 @@ import {
   useModelsStore,
   useThemeStore,
 } from '@/stores';
-import { configApi, versionApi } from '@/services/api';
+import { accountModelsApi, configApi, versionApi, type AccountModelsStatus } from '@/services/api';
 import { useApiKeysForModels } from '@/hooks/useApiKeysForModels';
 import { formatDateTimeValue } from '@/utils/format';
 import { classifyModels } from '@/utils/models';
@@ -94,6 +94,19 @@ export function SystemPage() {
   const [requestLogTouched, setRequestLogTouched] = useState(false);
   const [requestLogSaving, setRequestLogSaving] = useState(false);
   const [checkingVersion, setCheckingVersion] = useState(false);
+  const [syncingAccountModels, setSyncingAccountModels] = useState(false);
+  const [accountModelStatus, setAccountModelStatus] = useState<AccountModelsStatus>();
+  const discoveryGeneration = useRef(0);
+
+  useEffect(() => {
+    const generation = ++discoveryGeneration.current;
+    if (auth.connectionStatus === 'connected') {
+      void accountModelsApi.status().then((status) => {
+        if (discoveryGeneration.current === generation) setAccountModelStatus(status);
+      }).catch(() => { /* Older servers do not expose account discovery. */ });
+    }
+    return () => { discoveryGeneration.current = generation + 1; };
+  }, [auth.connectionStatus, auth.apiBase]);
 
   const versionTapCount = useRef(0);
   const versionTapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -169,6 +182,37 @@ export function SystemPage() {
         showNotification(t('notification.login_storage_cleared'), 'success');
       },
     });
+  };
+
+  const syncAccountModels = async () => {
+    const generation = discoveryGeneration.current;
+    setSyncingAccountModels(true);
+    try {
+      let status = await accountModelsApi.refresh();
+      const deadline = Date.now() + 10 * 60 * 1000;
+      while (discoveryGeneration.current === generation) {
+        setAccountModelStatus(status);
+        if (!status.running) break;
+        if (Date.now() >= deadline) throw new Error('Synchronization is still running; check again shortly.');
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (discoveryGeneration.current !== generation) return;
+        status = await accountModelsApi.status();
+      }
+      if (discoveryGeneration.current !== generation) return;
+      await fetchModels({ forceRefresh: true });
+      const hasFailures = status.accounts.some((account) => account.error || account.models.some(
+        (model) => ['failed', 'deferred'].includes(model.verification.status) || ['failed', 'deferred'].includes(model.pending_verification?.status ?? '')
+      ));
+      showNotification(t(hasFailures ? 'system_info.account_models_partial' : 'system_info.account_models_synced', {
+        defaultValue: hasFailures ? 'Models refreshed with warnings. See account details.' : 'Account models and parameters refreshed.',
+      }), hasFailures ? 'warning' : 'success');
+    } catch (error) {
+      if (discoveryGeneration.current === generation) showNotification(
+        error instanceof Error ? error.message : 'Account model synchronization failed.', 'error'
+      );
+    } finally {
+      if (discoveryGeneration.current === generation) setSyncingAccountModels(false);
+    }
   };
 
   const openRequestLogModal = useCallback(() => {
@@ -404,6 +448,16 @@ export function SystemPage() {
         <Card
           title={t('system_info.models_title')}
           extra={
+            <div className={styles.modelActions}>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void syncAccountModels()}
+              loading={syncingAccountModels}
+              disabled={auth.connectionStatus !== 'connected'}
+            >
+              {t('system_info.sync_account_models', { defaultValue: 'Sync account models' })}
+            </Button>
             <Button
               variant="secondary"
               size="sm"
@@ -412,9 +466,38 @@ export function SystemPage() {
             >
               {t('common.refresh')}
             </Button>
+            </div>
           }
         >
           <p className={styles.sectionDescription}>{t('system_info.models_desc')}</p>
+          {accountModelStatus && accountModelStatus.accounts.length > 0 && (
+            <details className={styles.accountModelDetails}>
+              <summary>{t('system_info.account_model_parameters', { defaultValue: 'Account models, parameters and verification' })}</summary>
+              <p className="hint">{t('system_info.account_model_missing_parameter', { defaultValue: '— means the provider did not supply that parameter. Verification scope is shown on hover.' })}</p>
+              {accountModelStatus.accounts.map((account) => (
+                <section key={`${account.provider}-${account.auth_index}`}>
+                  <h4>{account.provider} · {account.auth_index}</h4>
+                  <p className="hint">{account.error || formatDateTimeValue(account.fetched_at, i18n.language)}</p>
+                  <div className={styles.modelParameterTable}>
+                    <table>
+                      <thead><tr>
+                        <th>Model</th><th>Context / max</th><th>Output limit</th><th>Reasoning / default</th><th>Verification</th>
+                      </tr></thead>
+                      <tbody>{account.models.filter((model) => !model.hidden && !model.excluded).map((model) => (
+                        <tr key={model.id}>
+                          <td>{model.display_name || model.id}</td>
+                          <td>{model.parameters.context_window?.toLocaleString() ?? '—'} / {model.parameters.max_context_window?.toLocaleString() ?? '—'}</td>
+                          <td>{model.parameters.max_output_tokens?.toLocaleString() ?? '—'}</td>
+                          <td>{model.parameters.reasoning_levels?.join(', ') || '—'} / {model.parameters.default_reasoning || '—'}</td>
+                          <td title={model.verification.scope}>{model.pending_verification?.error || model.verification.error || model.verification.status}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                </section>
+              ))}
+            </details>
+          )}
           {modelStatus && (
             <div className={`status-badge ${modelStatus.type}`}>{modelStatus.message}</div>
           )}
