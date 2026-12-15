@@ -13,9 +13,9 @@ w `core-source.json`.
 ```bash
 git clone https://github.com/gracjankubicki/proxy-ai.git
 cd proxy-ai
-git clone --branch codex/runtime-v8.1.13 --single-branch \
+git clone --branch codex/runtime-v8.1.27 --single-branch \
   https://github.com/gracjankubicki/CLIProxyAPI.git core
-git -C core checkout --detach 08c2126294381d84585bab01afd0feef3b679a00
+git -C core checkout --detach b4bbdd4055cd92ccb411fb6944c2b27faf94260e
 ```
 
 Te komendy pobierają kod wersji uruchomionej 2026-12-15. Ścieżki w Compose
@@ -35,13 +35,14 @@ lokalnymi ustawieniami komputera; na nowej maszynie należy je ustawić ponownie
 
 ## Aktualny status — 2026-12-15
 
-Aktywnie działa `cliproxyapi-local:v8.1.13-candidate` (wersja `v8.1.13-account-discovery`), zbudowane na
-commicie `08c2126294381d84585bab01afd0feef3b679a00`: upstream `v8.1.13` z przeniesionymi lokalnymi
-poprawkami i discovery modeli kont. Produkcję przełączono 2026-12-15 o 13:10:30 czasu Warszawy po zgodzie
-użytkownika. Główny checkout `core/` jest na gałęzi `codex/runtime-v8.1.13`. Proxy udostępnia 23 modele.
+Aktywnie działa `cliproxyapi-local:v8.1.27-candidate` (wersja `v8.1.27-account-discovery`), zbudowane na
+commicie `b4bbdd4055cd92ccb411fb6944c2b27faf94260e`: upstream `v8.1.27` z przeniesionymi lokalnymi
+poprawkami i discovery modeli kont. Produkcję przełączono 2026-12-15 o 13:24:37 czasu Warszawy po zgodzie
+użytkownika (wcześniej tego dnia o 13:10 wdrożono v8.1.13). Główny checkout `core/` jest na gałęzi
+`codex/runtime-v8.1.27`. Proxy udostępnia 23 modele.
 Konto Claude `claude@helpfind.pl` wymaga ponownego logowania (unieważniony refresh token od 2026-12-13).
-Szczegóły i dowody: `docs/implementation-plans/cliproxyapi-v8.1.13-upgrade.md`. Rollback:
-`cliproxyapi-local:rollback-before-v8.1.13-20261203`.
+Szczegóły i dowody: `docs/implementation-plans/cliproxyapi-v8.1.27-upgrade.md`. Rollback:
+`cliproxyapi-local:rollback-before-v8.1.27-20261215` (v8.1.13).
 
 ### Stan z 2026-11-17 (historyczny)
 

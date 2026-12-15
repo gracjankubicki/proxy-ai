@@ -1,13 +1,13 @@
 services:
   cliproxyapi:
-    image: cliproxyapi-local:v8.1.13-candidate
+    image: cliproxyapi-local:v8.1.27-candidate
     build:
       context: ../core
       dockerfile: Dockerfile
       args:
-        VERSION: v8.1.13-account-discovery
-        COMMIT: 08c2126294381d84585bab01afd0feef3b679a00
-        BUILD_DATE: "2026-12-03T12:57:54Z"
+        VERSION: v8.1.27-account-discovery
+        COMMIT: b4bbdd4055cd92ccb411fb6944c2b27faf94260e
+        BUILD_DATE: "2026-12-15T12:19:19Z"
     container_name: cliproxyapi-local
     environment:
       TZ: Europe/Warsaw
