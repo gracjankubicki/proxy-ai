@@ -13,12 +13,12 @@ w `core-source.json`.
 ```bash
 git clone https://github.com/gracjankubicki/proxy-ai.git
 cd proxy-ai
-git clone --branch codex/runtime-v8.1.27 --single-branch \
+git clone --branch codex/runtime-v8.1.39 --single-branch \
   https://github.com/gracjankubicki/CLIProxyAPI.git core
-git -C core checkout --detach b4bbdd4055cd92ccb411fb6944c2b27faf94260e
+git -C core checkout --detach fcc31eccbda41c160e40c135bee16f1b117c0baa
 ```
 
-Te komendy pobierają kod wersji uruchomionej 2026-12-15. Ścieżki w Compose
+Te komendy pobierają kod wersji uruchomionej 2026-12-27. Ścieżki w Compose
 są względne, więc katalog projektu może znajdować się w innym miejscu.
 Samo pobranie kodu nie uruchamia proxy i nie wymaga dostępu do danych tego Maca.
 
@@ -33,16 +33,18 @@ rollouty wymagają istniejącego runtime'u — nie są instalatorem na pustej ma
 Alias zsh `codex-models-up` i ustawienia klienta w `~/.codex/config.toml` są
 lokalnymi ustawieniami komputera; na nowej maszynie należy je ustawić ponownie.
 
-## Aktualny status — 2026-12-15
+## Aktualny status — 2026-12-27
 
-Aktywnie działa `cliproxyapi-local:v8.1.27-candidate` (wersja `v8.1.27-account-discovery`), zbudowane na
-commicie `b4bbdd4055cd92ccb411fb6944c2b27faf94260e`: upstream `v8.1.27` z przeniesionymi lokalnymi
-poprawkami i discovery modeli kont. Produkcję przełączono 2026-12-15 o 13:24:37 czasu Warszawy po zgodzie
-użytkownika (wcześniej tego dnia o 13:10 wdrożono v8.1.13). Główny checkout `core/` jest na gałęzi
-`codex/runtime-v8.1.27`. Proxy udostępnia 23 modele.
-Konto Claude `claude@helpfind.pl` wymaga ponownego logowania (unieważniony refresh token od 2026-12-13).
-Szczegóły i dowody: `docs/implementation-plans/cliproxyapi-v8.1.27-upgrade.md`. Rollback:
-`cliproxyapi-local:rollback-before-v8.1.27-20261215` (v8.1.13).
+Aktywnie działa `cliproxyapi-local:v8.1.39-candidate` (wersja `v8.1.39-account-discovery`), zbudowane na
+commicie `fcc31eccbda41c160e40c135bee16f1b117c0baa`: upstream `v8.1.39` z przeniesionymi lokalnymi
+poprawkami i discovery modeli kont. Panel to Management Center `v1.29.9` z lokalnymi dodatkami
+(zdejmowanie lokalnej blokady konta, synchronizacja modeli kont); źródła w `management-center/`.
+Produkcję i panel przełączono 2026-12-27 o 13:50:24 czasu Warszawy po zgodzie użytkownika.
+Główny checkout `core/` jest na gałęzi `codex/runtime-v8.1.39`. Proxy udostępnia 25 modeli.
+Konto Claude `claude@helpfind.pl` ma unieważniony refresh token (od 2026-12-13) i wymaga ponownego logowania.
+Szczegóły i dowody: `docs/implementation-plans/cliproxyapi-v8.1.39-upgrade.md`. Rollback:
+`cliproxyapi-local:rollback-before-v8.1.39-20261227` (v8.1.27) i stary panel w
+`runtime/backups/upgrade-v8.1.39/management.html.v8.1.27`.
 
 ### Stan z 2026-11-17 (historyczny)
 

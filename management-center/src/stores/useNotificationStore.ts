@@ -20,6 +20,8 @@ interface ConfirmationOptions {
 }
 
 interface NotificationState {
+  sessionRevision: number;
+  clearSession: () => void;
   notifications: Notification[];
   confirmation: {
     isOpen: boolean;
@@ -34,6 +36,13 @@ interface NotificationState {
 }
 
 export const useNotificationStore = create<NotificationState>((set) => ({
+  sessionRevision: 0,
+  clearSession: () =>
+    set((state) => ({
+      sessionRevision: state.sessionRevision + 1,
+      notifications: [],
+      confirmation: { isOpen: false, isLoading: false, options: null },
+    })),
   notifications: [],
   confirmation: {
     isOpen: false,
@@ -54,14 +63,8 @@ export const useNotificationStore = create<NotificationState>((set) => ({
       notifications: [...state.notifications, notification],
     }));
 
-    // 自动移除通知
-    if (duration > 0) {
-      setTimeout(() => {
-        set((state) => ({
-          notifications: state.notifications.filter((n) => n.id !== id),
-        }));
-      }, duration);
-    }
+    // NotificationContainer owns readable-time expiry and cleans up timers on unmount.
+    // Keeping timers out of the store allows hover/focus/hidden-tab pauses.
   },
 
   removeNotification: (id) => {

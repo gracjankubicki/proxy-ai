@@ -1,30 +1,34 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type RefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
-import { authFilesApi } from '@/services/api';
+import { apiClient, authFilesApi } from '@/services/api';
+import type { AuthFileRefreshResult } from '@/services/api/authFiles';
 import { notifyAuthFilesChanged } from '@/features/authFiles/authFilesEvents';
+import {
+  createAuthFileRefreshPending,
+  refreshAllAuthFiles,
+  refreshAuthFile,
+  type AuthFileRefreshDeps,
+} from '@/features/authFiles/refreshActions';
+import {
+  batchSetAuthFileStatus,
+  createAuthFileStatusPending,
+  toggleAuthFileStatus,
+  type AuthFileStatusDeps,
+} from '@/features/authFiles/statusActions';
 import { useNotificationStore } from '@/stores';
 import type { AuthFileItem } from '@/types';
 import { formatFileSize } from '@/utils/format';
 import { MAX_AUTH_FILE_SIZE } from '@/utils/constants';
-import { downloadBlob } from '@/utils/download';
-import {
-  getTypeLabel,
-  isProblemAuthFile,
-  isRuntimeOnlyAuthFile,
-  normalizeProviderKey,
-  supportsAuthFileManualRefresh,
-} from '@/features/authFiles/constants';
-
-type DeleteAllOptions = {
-  filter: string;
-  problemOnly: boolean;
-  disabledOnly: boolean;
-  enabledOnly: boolean;
-  onResetFilterToAll: () => void;
-  onResetProblemOnly: () => void;
-  onResetDisabledOnly: () => void;
-  onResetEnabledOnly: () => void;
-};
+import { downloadAuthFiles } from '../downloadActions';
+import { isRuntimeOnlyAuthFile } from '@/features/authFiles/constants';
 
 export type LoadFilesOptions = {
   /** 后台刷新：不置 loading（网格保持内容），改用 refreshing 标志。 */
@@ -37,6 +41,7 @@ export type UseAuthFilesDataOptions = {
 };
 
 export type UseAuthFilesDataResult = {
+  filesRevision: number;
   files: AuthFileItem[];
   selectedFiles: Set<string>;
   selectionCount: number;
@@ -48,15 +53,20 @@ export type UseAuthFilesDataResult = {
   deletingAll: boolean;
   statusUpdating: Record<string, boolean>;
   manualRefreshing: Record<string, boolean>;
+  refreshingAllCredentials: boolean;
+  refreshResults: AuthFileRefreshResult[] | null;
+  closeRefreshResults: () => void;
+  handleRefreshAllCredentials: () => void;
+  cooldownResetting: Record<string, boolean>;
   batchStatusUpdating: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
   loadFiles: (options?: LoadFilesOptions) => Promise<void>;
   handleUploadClick: () => void;
   handleFileChange: (event: ChangeEvent<HTMLInputElement>) => Promise<void>;
   handleDelete: (name: string) => void;
-  handleDeleteAll: (options: DeleteAllOptions) => void;
   handleDownload: (name: string) => Promise<void>;
   handleManualRefresh: (item: AuthFileItem) => Promise<void>;
+  handleCooldownReset: (item: AuthFileItem) => void;
   handleStatusToggle: (item: AuthFileItem, enabled: boolean) => Promise<void>;
   toggleSelect: (name: string) => void;
   selectAllVisible: (visibleFiles: AuthFileItem[]) => void;
@@ -69,9 +79,11 @@ export type UseAuthFilesDataResult = {
 
 export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFilesDataResult {
   const { t } = useTranslation();
-  const { showNotification, showConfirmation } = useNotificationStore();
+  const showNotification = useNotificationStore((state) => state.showNotification);
+  const showConfirmation = useNotificationStore((state) => state.showConfirmation);
   const onFilesMutated = options?.onFilesMutated;
 
+  const [filesRevision, setFilesRevision] = useState(-1);
   const [files, setFiles] = useState<AuthFileItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -81,13 +93,18 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
   const [deletingAll, setDeletingAll] = useState(false);
   const [statusUpdating, setStatusUpdating] = useState<Record<string, boolean>>({});
   const [manualRefreshing, setManualRefreshing] = useState<Record<string, boolean>>({});
+  const [refreshingAllCredentials, setRefreshingAllCredentials] = useState(false);
+  const [refreshResults, setRefreshResults] = useState<AuthFileRefreshResult[] | null>(null);
+  const closeRefreshResults = useCallback(() => setRefreshResults(null), []);
+  const [cooldownResetting, setCooldownResetting] = useState<Record<string, boolean>>({});
   const [batchStatusUpdating, setBatchStatusUpdating] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadPendingRef = useRef(false);
-  const manualRefreshPendingRef = useRef<Set<string>>(new Set());
-  const batchStatusPendingRef = useRef(false);
+  const refreshPendingRef = useRef(createAuthFileRefreshPending());
+  const cooldownResetPendingRef = useRef<Set<string>>(new Set());
+  const statusPendingRef = useRef(createAuthFileStatusPending());
   /** 列表请求代号：变更操作会使在途响应过期，防止旧轮询复活已删/已改文件。 */
   const loadRequestIdRef = useRef(0);
   const invalidateInFlightLoads = useCallback(() => {
@@ -147,28 +164,31 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
     setSelectedFiles(new Set());
   }, []);
 
-  const applyDeletedFiles = useCallback((names: string[]) => {
-    const deletedNames = Array.from(new Set(names.map((name) => name.trim()).filter(Boolean)));
-    if (deletedNames.length === 0) return;
+  const applyDeletedFiles = useCallback(
+    (names: string[]) => {
+      const deletedNames = Array.from(new Set(names.map((name) => name.trim()).filter(Boolean)));
+      if (deletedNames.length === 0) return;
 
-    invalidateInFlightLoads();
-    onFilesMutatedRef.current?.(deletedNames);
-    const deletedSet = new Set(deletedNames);
-    setFiles((prev) => prev.filter((file) => !deletedSet.has(file.name)));
-    setSelectedFiles((prev) => {
-      if (prev.size === 0) return prev;
-      let changed = false;
-      const next = new Set<string>();
-      prev.forEach((name) => {
-        if (deletedSet.has(name)) {
-          changed = true;
-        } else {
-          next.add(name);
-        }
+      invalidateInFlightLoads();
+      onFilesMutatedRef.current?.(deletedNames);
+      const deletedSet = new Set(deletedNames);
+      setFiles((prev) => prev.filter((file) => !deletedSet.has(file.name)));
+      setSelectedFiles((prev) => {
+        if (prev.size === 0) return prev;
+        let changed = false;
+        const next = new Set<string>();
+        prev.forEach((name) => {
+          if (deletedSet.has(name)) {
+            changed = true;
+          } else {
+            next.add(name);
+          }
+        });
+        return changed ? next : prev;
       });
-      return changed ? next : prev;
-    });
-  }, [invalidateInFlightLoads]);
+    },
+    [invalidateInFlightLoads]
+  );
 
   useEffect(() => {
     if (selectedFiles.size === 0) return;
@@ -191,6 +211,10 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
     async (options?: LoadFilesOptions) => {
       const background = options?.background === true;
       const requestId = ++loadRequestIdRef.current;
+      const connectionRevision = apiClient.getConnectionRevision();
+      const isCurrentRequest = () =>
+        requestId === loadRequestIdRef.current &&
+        connectionRevision === apiClient.getConnectionRevision();
 
       if (background) {
         setRefreshing(true);
@@ -201,15 +225,16 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
 
       try {
         const data = await authFilesApi.list();
-        if (requestId !== loadRequestIdRef.current) return; // 已被更新的请求/变更取代
+        if (!isCurrentRequest()) return; // 已被更新的请求/连接/变更取代
+        setFilesRevision(connectionRevision);
         setFiles(data?.files || []);
         setError('');
       } catch (err: unknown) {
-        if (requestId !== loadRequestIdRef.current) return;
+        if (!isCurrentRequest()) return;
         const errorMessage = err instanceof Error ? err.message : t('notification.refresh_failed');
         setError(errorMessage);
       } finally {
-        if (requestId === loadRequestIdRef.current) {
+        if (isCurrentRequest()) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -264,10 +289,12 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
         return;
       }
 
+      const revision = apiClient.getConnectionRevision();
       uploadPendingRef.current = true;
       setUploading(true);
       try {
         const result = await authFilesApi.uploadFiles(validFiles);
+        if (revision !== apiClient.getConnectionRevision()) return;
         const successCount = result.uploaded;
 
         if (successCount > 0) {
@@ -279,6 +306,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
           notifyAuthFilesChanged();
           onFilesMutatedRef.current?.(result.files.length > 0 ? result.files : undefined);
           await loadFiles({ background: true });
+          if (revision !== apiClient.getConnectionRevision()) return;
         }
 
         if (result.failed.length > 0) {
@@ -286,6 +314,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
           showNotification(`${t('notification.upload_failed')}: ${details}`, 'error');
         }
       } catch (err: unknown) {
+        if (revision !== apiClient.getConnectionRevision()) return;
         const errorMessage = err instanceof Error ? err.message : 'Unknown error';
         showNotification(`${t('notification.upload_failed')}: ${errorMessage}`, 'error');
       } finally {
@@ -299,19 +328,27 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
 
   const handleDelete = useCallback(
     (name: string) => {
+      const revision = apiClient.getConnectionRevision();
       showConfirmation({
         title: t('auth_files.delete_title', { defaultValue: 'Delete File' }),
-        message: `${t('auth_files.delete_confirm')} "${name}" ?`,
+        message: t('auth_files.delete_confirm', { name }),
         variant: 'danger',
         confirmText: t('common.confirm'),
         onConfirm: async () => {
+          if (revision !== apiClient.getConnectionRevision()) return;
           setDeleting(name);
           try {
             const result = await authFilesApi.deleteFile(name);
+            if (revision !== apiClient.getConnectionRevision()) return;
+            if (!result.files.length) {
+              showNotification(t('notification.delete_failed'), 'error');
+              return;
+            }
+            applyDeletedFiles(result.files);
+            notifyAuthFilesChanged();
             showNotification(t('auth_files.delete_success'), 'success');
-            applyDeletedFiles(result.files.length > 0 ? result.files : [name]);
-            if (result.deleted > 0) notifyAuthFilesChanged();
           } catch (err: unknown) {
+            if (revision !== apiClient.getConnectionRevision()) return;
             const errorMessage = err instanceof Error ? err.message : '';
             showNotification(`${t('notification.delete_failed')}: ${errorMessage}`, 'error');
           } finally {
@@ -323,360 +360,161 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
     [applyDeletedFiles, showConfirmation, showNotification, t]
   );
 
-  const handleDeleteAll = useCallback(
-    (deleteAllOptions: DeleteAllOptions) => {
-      const {
-        filter,
-        problemOnly,
-        disabledOnly,
-        enabledOnly,
-        onResetFilterToAll,
-        onResetProblemOnly,
-        onResetDisabledOnly,
-        onResetEnabledOnly,
-      } = deleteAllOptions;
-      const isFiltered = filter !== 'all';
-      const isProblemOnly = problemOnly === true;
-      const isDisabledOnly = disabledOnly === true;
-      const isEnabledOnly = enabledOnly === true;
-      const typeLabel = isFiltered ? getTypeLabel(t, filter) : t('auth_files.filter_all');
-      let confirmMessage = t('auth_files.delete_all_confirm');
-      if (isDisabledOnly || isEnabledOnly) {
-        confirmMessage = t('auth_files.delete_filtered_result_confirm');
-      } else if (isProblemOnly) {
-        confirmMessage = isFiltered
-          ? t('auth_files.delete_problem_filtered_confirm', { type: typeLabel })
-          : t('auth_files.delete_problem_confirm');
-      } else if (isFiltered) {
-        confirmMessage = t('auth_files.delete_filtered_confirm', { type: typeLabel });
-      }
-
-      showConfirmation({
-        title: t('auth_files.delete_all_title', { defaultValue: 'Delete All Files' }),
-        message: confirmMessage,
-        variant: 'danger',
-        confirmText: t('common.confirm'),
-        onConfirm: async () => {
-          setDeletingAll(true);
-          try {
-            if (!isFiltered && !isProblemOnly && !isDisabledOnly && !isEnabledOnly) {
-              await authFilesApi.deleteAll();
-              showNotification(t('auth_files.delete_all_success'), 'success');
-              invalidateInFlightLoads();
-              onFilesMutatedRef.current?.();
-              setFiles((prev) => prev.filter((file) => isRuntimeOnlyAuthFile(file)));
-              deselectAll();
-              notifyAuthFilesChanged();
-            } else {
-              const filesToDelete = files.filter((file) => {
-                if (isRuntimeOnlyAuthFile(file)) return false;
-                if (
-                  isFiltered &&
-                  normalizeProviderKey(String(file.type ?? file.provider ?? '')) !== filter
-                ) {
-                  return false;
-                }
-                if (isProblemOnly && !isProblemAuthFile(file)) return false;
-                if (isDisabledOnly && file.disabled !== true) return false;
-                if (isEnabledOnly && file.disabled === true) return false;
-                return true;
-              });
-
-              if (filesToDelete.length === 0) {
-                let emptyMessage = t('auth_files.delete_filtered_none', { type: typeLabel });
-                if (isDisabledOnly || isEnabledOnly) {
-                  emptyMessage = t('auth_files.delete_filtered_result_none');
-                } else if (isProblemOnly) {
-                  emptyMessage = isFiltered
-                    ? t('auth_files.delete_problem_filtered_none', { type: typeLabel })
-                    : t('auth_files.delete_problem_none');
-                }
-                showNotification(emptyMessage, 'info');
-                setDeletingAll(false);
-                return;
-              }
-
-              const result = await authFilesApi.deleteFiles(filesToDelete.map((file) => file.name));
-              const success = result.deleted;
-              const failed = result.failed.length;
-
-              applyDeletedFiles(result.files);
-              if (result.deleted > 0) notifyAuthFilesChanged();
-
-              if (failed === 0 && (isDisabledOnly || isEnabledOnly)) {
-                showNotification(
-                  t('auth_files.delete_filtered_result_success', { count: success }),
-                  'success'
-                );
-              } else if (failed === 0 && isProblemOnly) {
-                showNotification(
-                  isFiltered
-                    ? t('auth_files.delete_problem_filtered_success', {
-                        count: success,
-                        type: typeLabel,
-                      })
-                    : t('auth_files.delete_problem_success', { count: success }),
-                  'success'
-                );
-              } else if (failed === 0) {
-                showNotification(
-                  t('auth_files.delete_filtered_success', { count: success, type: typeLabel }),
-                  'success'
-                );
-              } else if (isDisabledOnly || isEnabledOnly) {
-                showNotification(
-                  t('auth_files.delete_filtered_result_partial', { success, failed }),
-                  'warning'
-                );
-              } else if (isProblemOnly) {
-                showNotification(
-                  isFiltered
-                    ? t('auth_files.delete_problem_filtered_partial', {
-                        success,
-                        failed,
-                        type: typeLabel,
-                      })
-                    : t('auth_files.delete_problem_partial', { success, failed }),
-                  'warning'
-                );
-              } else {
-                showNotification(
-                  t('auth_files.delete_filtered_partial', { success, failed, type: typeLabel }),
-                  'warning'
-                );
-              }
-
-              if (isFiltered) {
-                onResetFilterToAll();
-              }
-              if (isProblemOnly) {
-                onResetProblemOnly();
-              }
-              if (isDisabledOnly) {
-                onResetDisabledOnly();
-              }
-              if (isEnabledOnly) {
-                onResetEnabledOnly();
-              }
-            }
-          } catch (err: unknown) {
-            const errorMessage = err instanceof Error ? err.message : '';
-            showNotification(`${t('notification.delete_failed')}: ${errorMessage}`, 'error');
-          } finally {
-            setDeletingAll(false);
-          }
-        },
-      });
-    },
-    [applyDeletedFiles, deselectAll, files, invalidateInFlightLoads, showConfirmation, showNotification, t]
-  );
-
   const handleDownload = useCallback(
     async (name: string) => {
-      try {
-        const blob = await authFilesApi.download(name);
-        downloadBlob({ filename: name, blob });
+      const result = await downloadAuthFiles([name]);
+      if (!result) return;
+      if (result.success) {
         showNotification(t('auth_files.download_success'), 'success');
-      } catch (err: unknown) {
-        const errorMessage = err instanceof Error ? err.message : '';
-        showNotification(`${t('notification.download_failed')}: ${errorMessage}`, 'error');
+      } else {
+        const [error] = result.failures;
+        const detail = error instanceof Error ? `: ${error.message}` : '';
+        showNotification(`${t('notification.download_failed')}${detail}`, 'error');
       }
     },
     [showNotification, t]
   );
 
+  const refreshDeps = useMemo<AuthFileRefreshDeps>(
+    () => ({
+      requestManualRefresh: (name, authIndex) => authFilesApi.requestManualRefresh(name, authIndex),
+      requestAllManualRefresh: () => authFilesApi.requestAllManualRefresh(),
+      getConnectionRevision: () => apiClient.getConnectionRevision(),
+      setManualRefreshing,
+      setRefreshingAllCredentials,
+      setRefreshResults,
+      showConfirmation,
+      showNotification,
+      invalidateInFlightLoads,
+      notifyAuthFilesChanged,
+      onFilesMutated: (names) => onFilesMutatedRef.current?.(names),
+      reloadFiles: () => loadFiles({ background: true }),
+      t,
+    }),
+    [invalidateInFlightLoads, loadFiles, showConfirmation, showNotification, t]
+  );
+
   const handleManualRefresh = useCallback(
-    async (item: AuthFileItem) => {
-      const name = item.name.trim();
-      const provider = item.type ?? item.provider;
+    (item: AuthFileItem) => refreshAuthFile(refreshDeps, refreshPendingRef.current, item),
+    [refreshDeps]
+  );
+
+  const handleRefreshAllCredentials = useCallback(
+    () => refreshAllAuthFiles(refreshDeps, refreshPendingRef.current),
+    [refreshDeps]
+  );
+
+  const handleCooldownReset = useCallback(
+    (item: AuthFileItem) => {
+      const authIndex = String(item.authIndex ?? '').trim();
       if (
-        !name ||
-        item.disabled === true ||
-        isRuntimeOnlyAuthFile(item) ||
-        !supportsAuthFileManualRefresh(provider) ||
-        manualRefreshPendingRef.current.has(name)
+        !authIndex ||
+        !item.cooldownSnapshot?.records?.length ||
+        cooldownResetPendingRef.current.has(authIndex)
       ) {
         return;
       }
 
-      manualRefreshPendingRef.current.add(name);
-      setManualRefreshing((prev) => ({ ...prev, [name]: true }));
+      const connectionRevision = apiClient.getConnectionRevision();
+      showConfirmation({
+        title: t('auth_files.cooldown_reset_title'),
+        message: t('auth_files.cooldown_reset_confirm', { name: item.name }),
+        confirmText: t('auth_files.cooldown_reset_button'),
+        variant: 'primary',
+        onConfirm: async () => {
+          if (
+            connectionRevision !== apiClient.getConnectionRevision() ||
+            cooldownResetPendingRef.current.has(authIndex)
+          ) {
+            return;
+          }
+          cooldownResetPendingRef.current.add(authIndex);
+          setCooldownResetting((prev) => ({ ...prev, [authIndex]: true }));
 
-      try {
-        await authFilesApi.requestManualRefresh(name);
-        showNotification(t('auth_files.manual_refresh_requested', { name }), 'info');
-        notifyAuthFilesChanged();
-        onFilesMutatedRef.current?.([name]);
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : t('notification.update_failed');
-        showNotification(t('auth_files.manual_refresh_failed', { name, message }), 'error');
-      } finally {
-        manualRefreshPendingRef.current.delete(name);
-        setManualRefreshing((prev) => {
-          if (!prev[name]) return prev;
-          const next = { ...prev };
-          delete next[name];
-          return next;
-        });
-      }
+          try {
+            await authFilesApi.resetCooldown(authIndex);
+            if (connectionRevision !== apiClient.getConnectionRevision()) return;
+            invalidateInFlightLoads();
+            setFiles((prev) =>
+              prev.map((file) =>
+                String(file.authIndex ?? '').trim() === authIndex && file.cooldownSnapshot
+                  ? {
+                      ...file,
+                      cooldownSnapshot: {
+                        ...file.cooldownSnapshot,
+                        receivedAtMs: Date.now(),
+                        records: [],
+                      },
+                    }
+                  : file
+              )
+            );
+            showNotification(
+              t('auth_files.cooldown_reset_success', { name: item.name }),
+              'success'
+            );
+            await loadFiles({ background: true });
+          } catch (err: unknown) {
+            if (connectionRevision !== apiClient.getConnectionRevision()) return;
+            const message = err instanceof Error ? err.message : t('notification.update_failed');
+            showNotification(
+              t('auth_files.cooldown_reset_failed', { name: item.name, message }),
+              'error'
+            );
+          } finally {
+            cooldownResetPendingRef.current.delete(authIndex);
+            setCooldownResetting((prev) => {
+              if (!prev[authIndex]) return prev;
+              const next = { ...prev };
+              delete next[authIndex];
+              return next;
+            });
+          }
+        },
+      });
     },
-    [showNotification, t]
+    [invalidateInFlightLoads, loadFiles, showConfirmation, showNotification, t]
   );
 
-  const handleStatusToggle = useCallback(
-    async (item: AuthFileItem, enabled: boolean) => {
-      const name = item.name;
-      const nextDisabled = !enabled;
-      const previousDisabled = item.disabled === true;
-
-      setStatusUpdating((prev) => ({ ...prev, [name]: true }));
-      invalidateInFlightLoads();
-      setFiles((prev) => prev.map((f) => (f.name === name ? { ...f, disabled: nextDisabled } : f)));
-
-      try {
-        const res = await authFilesApi.setStatus(name, nextDisabled);
-        invalidateInFlightLoads();
-        setFiles((prev) =>
-          prev.map((f) => (f.name === name ? { ...f, disabled: res.disabled } : f))
-        );
-        showNotification(
-          enabled
-            ? t('auth_files.status_enabled_success', { name })
-            : t('auth_files.status_disabled_success', { name }),
-          'success'
-        );
-      } catch (err: unknown) {
-        const errorMessage = err instanceof Error ? err.message : '';
-        setFiles((prev) =>
-          prev.map((f) => (f.name === name ? { ...f, disabled: previousDisabled } : f))
-        );
-        showNotification(`${t('notification.update_failed')}: ${errorMessage}`, 'error');
-      } finally {
-        setStatusUpdating((prev) => {
-          if (!prev[name]) return prev;
-          const next = { ...prev };
-          delete next[name];
-          return next;
-        });
-      }
-    },
+  const statusDeps = useMemo<AuthFileStatusDeps>(
+    () => ({
+      setStatus: (name, disabled, authIndex) => authFilesApi.setStatus(name, disabled, authIndex),
+      getConnectionRevision: () => apiClient.getConnectionRevision(),
+      setFiles,
+      setStatusUpdating,
+      setBatchStatusUpdating,
+      invalidateInFlightLoads,
+      showNotification,
+      t,
+    }),
     [invalidateInFlightLoads, showNotification, t]
   );
 
+  const handleStatusToggle = useCallback(
+    (item: AuthFileItem, enabled: boolean) =>
+      toggleAuthFileStatus(statusDeps, statusPendingRef.current, item, enabled),
+    [statusDeps]
+  );
+
   const batchSetStatus = useCallback(
-    async (names: string[], enabled: boolean) => {
-      if (batchStatusPendingRef.current) return;
-
-      const uniqueNames = Array.from(new Set(names));
-      if (uniqueNames.length === 0) return;
-      if (uniqueNames.some((name) => statusUpdating[name] === true)) return;
-
-      const originalDisabled = new Map(
-        files
-          .filter((file) => uniqueNames.includes(file.name))
-          .map((file) => [file.name, file.disabled === true])
-      );
-      const targetNames = new Set(originalDisabled.keys());
-      const targetNameList = Array.from(targetNames);
-      if (targetNameList.length === 0) return;
-
-      const nextDisabled = !enabled;
-
-      batchStatusPendingRef.current = true;
-      setBatchStatusUpdating(true);
-      invalidateInFlightLoads();
-      setStatusUpdating((prev) => {
-        const next = { ...prev };
-        targetNameList.forEach((name) => {
-          next[name] = true;
-        });
-        return next;
-      });
-      setFiles((prev) =>
-        prev.map((file) =>
-          targetNames.has(file.name) ? { ...file, disabled: nextDisabled } : file
-        )
-      );
-
-      try {
-        const results = await Promise.allSettled(
-          targetNameList.map((name) => authFilesApi.setStatus(name, nextDisabled))
-        );
-        invalidateInFlightLoads();
-
-        let successCount = 0;
-        let failCount = 0;
-        const failedNames = new Set<string>();
-        const confirmedDisabled = new Map<string, boolean>();
-
-        results.forEach((result, index) => {
-          const name = targetNameList[index];
-          if (result.status === 'fulfilled') {
-            successCount++;
-            confirmedDisabled.set(name, result.value.disabled);
-          } else {
-            failCount++;
-            failedNames.add(name);
-          }
-        });
-
-        setFiles((prev) =>
-          prev.map((file) => {
-            if (failedNames.has(file.name)) {
-              return { ...file, disabled: originalDisabled.get(file.name) === true };
-            }
-            if (confirmedDisabled.has(file.name)) {
-              return { ...file, disabled: confirmedDisabled.get(file.name) };
-            }
-            return file;
-          })
-        );
-
-        if (failCount === 0) {
-          showNotification(
-            t('auth_files.batch_status_success', { count: successCount }),
-            'success'
-          );
-        } else {
-          showNotification(
-            t('auth_files.batch_status_partial', { success: successCount, failed: failCount }),
-            'warning'
-          );
-        }
-
-        deselectAll();
-      } finally {
-        batchStatusPendingRef.current = false;
-        setBatchStatusUpdating(false);
-        setStatusUpdating((prev) => {
-          const next = { ...prev };
-          targetNameList.forEach((name) => {
-            delete next[name];
-          });
-          return next;
-        });
-      }
-    },
-    [deselectAll, files, invalidateInFlightLoads, showNotification, statusUpdating, t]
+    (names: string[], enabled: boolean) =>
+      batchSetAuthFileStatus(
+        { ...statusDeps, deselectAll },
+        statusPendingRef.current,
+        files,
+        names,
+        enabled
+      ),
+    [deselectAll, files, statusDeps]
   );
 
   const batchDownload = useCallback(
     async (names: string[]) => {
-      const uniqueNames = Array.from(new Set(names));
-      if (uniqueNames.length === 0) return;
-
-      let successCount = 0;
-      let failCount = 0;
-
-      for (const name of uniqueNames) {
-        try {
-          const blob = await authFilesApi.download(name);
-          downloadBlob({ filename: name, blob });
-          successCount++;
-        } catch {
-          failCount++;
-        }
-      }
+      if (!names.length) return;
+      const result = await downloadAuthFiles(names);
+      if (!result) return;
+      const successCount = result.success;
+      const failCount = result.failures.length;
 
       if (failCount === 0) {
         showNotification(
@@ -701,35 +539,34 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
       const uniqueNames = Array.from(new Set(names));
       if (uniqueNames.length === 0) return;
 
+      const revision = apiClient.getConnectionRevision();
       showConfirmation({
-        title: t('auth_files.batch_delete_title'),
+        title: t('common.delete'),
         message: t('auth_files.batch_delete_confirm', { count: uniqueNames.length }),
         variant: 'danger',
         confirmText: t('common.confirm'),
         onConfirm: async () => {
+          if (revision !== apiClient.getConnectionRevision()) return;
+          setDeletingAll(true);
           try {
             const result = await authFilesApi.deleteFiles(uniqueNames);
-            applyDeletedFiles(result.files);
-            if (result.deleted > 0) notifyAuthFilesChanged();
-
-            if (result.failed.length === 0) {
-              showNotification(
-                `${t('auth_files.delete_all_success')} (${result.deleted})`,
-                'success'
-              );
-            } else {
-              showNotification(
-                t('auth_files.delete_filtered_partial', {
-                  success: result.deleted,
-                  failed: result.failed.length,
-                  type: t('auth_files.filter_all'),
-                }),
-                'warning'
-              );
+            if (revision !== apiClient.getConnectionRevision()) return;
+            const success = result.files.length;
+            const failed = uniqueNames.length - success;
+            if (success > 0) {
+              applyDeletedFiles(result.files);
+              notifyAuthFilesChanged();
             }
+            showNotification(
+              t('auth_files.batch_delete_result', { success, failed }),
+              success === 0 ? 'error' : failed > 0 ? 'warning' : 'success'
+            );
           } catch (err: unknown) {
+            if (revision !== apiClient.getConnectionRevision()) return;
             const errorMessage = err instanceof Error ? err.message : '';
             showNotification(`${t('notification.delete_failed')}: ${errorMessage}`, 'error');
+          } finally {
+            setDeletingAll(false);
           }
         },
       });
@@ -738,6 +575,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
   );
 
   return {
+    filesRevision,
     files,
     selectedFiles,
     selectionCount,
@@ -749,15 +587,20 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
     deletingAll,
     statusUpdating,
     manualRefreshing,
+    refreshingAllCredentials,
+    refreshResults,
+    closeRefreshResults,
+    handleRefreshAllCredentials,
+    cooldownResetting,
     batchStatusUpdating,
     fileInputRef,
     loadFiles,
     handleUploadClick,
     handleFileChange,
     handleDelete,
-    handleDeleteAll,
     handleDownload,
     handleManualRefresh,
+    handleCooldownReset,
     handleStatusToggle,
     toggleSelect,
     selectAllVisible,

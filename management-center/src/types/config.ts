@@ -6,12 +6,12 @@
 import type { GeminiKeyConfig, ProviderKeyConfig, OpenAIProviderConfig } from './provider';
 
 export interface QuotaExceededConfig {
-  switchProject?: boolean;
-  switchPreviewModel?: boolean;
   antigravityCredits?: boolean;
 }
 
 export interface Config {
+  serverId?: string;
+  providerGroups?: Record<string, unknown>;
   debug?: boolean;
   proxyUrl?: string;
   requestRetry?: number;
@@ -19,6 +19,8 @@ export interface Config {
   requestLog?: boolean;
   loggingToFile?: boolean;
   logsMaxTotalSizeMb?: number;
+  googleUltraClientVersion?: string;
+  googleUltraMissingField?: 'googleUltraClientId' | 'googleUltraClientSecret' | 'googleUltraClientVersion';
   wsAuth?: boolean;
   forceModelPrefix?: boolean;
   routingStrategy?: string;
@@ -26,6 +28,7 @@ export interface Config {
   geminiApiKeys?: GeminiKeyConfig[];
   interactionsApiKeys?: GeminiKeyConfig[];
   codexApiKeys?: ProviderKeyConfig[];
+  metaApiKeys?: ProviderKeyConfig[];
   xaiApiKeys?: ProviderKeyConfig[];
   claudeApiKeys?: ProviderKeyConfig[];
   vertexApiKeys?: ProviderKeyConfig[];
@@ -49,6 +52,7 @@ export type RawConfigSection =
   | 'gemini-api-key'
   | 'interactions-api-key'
   | 'codex-api-key'
+  | 'meta-api-key'
   | 'xai-api-key'
   | 'claude-api-key'
   | 'vertex-api-key'

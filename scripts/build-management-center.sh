@@ -6,8 +6,8 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 workspace_dir=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
 panel_source_dir="$workspace_dir/management-center"
 staging_dir="${PROXY_PANEL_STAGING_DIR:-}"
-panel_bun_image="${PROXY_PANEL_BUN_IMAGE:-oven/bun:1.3.14}"
-panel_version="${PROXY_PANEL_VERSION:-v1.22.9-local-clear-block}"
+panel_bun_image="${PROXY_PANEL_BUN_IMAGE:-oven/bun:1.4.3}"
+panel_version="${PROXY_PANEL_VERSION:-v1.29.9-proxy-ai}"
 
 usage() {
   cat >&2 <<'EOF'
