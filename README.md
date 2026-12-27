@@ -42,7 +42,8 @@ poprawkami i discovery modeli kont. Panel to Management Center `v1.29.9` z lokal
 Produkcję i panel przełączono 2026-12-27 o 13:50:24 czasu Warszawy po zgodzie użytkownika.
 Główny checkout `core/` jest na gałęzi `codex/runtime-v8.1.39`. Proxy udostępnia 25 modeli czatu
 i 8 modeli obrazowych.
-Konto Claude `claude@helpfind.pl` ma unieważniony refresh token (od 2026-12-13) i wymaga ponownego logowania.
+Oba konta Claude działają. Konto `claude@helpfind.pl` nie ma dostępu do Fable 5.2 (Anthropic wymaga dodatkowych
+kredytów), więc proxy obsługuje ten model drugim kontem.
 Szczegóły i dowody: `docs/implementation-plans/cliproxyapi-v8.1.39-upgrade.md`. Rollback:
 `cliproxyapi-local:rollback-before-v8.1.39-20261227` (v8.1.27) i stary panel w
 `runtime/backups/upgrade-v8.1.39/management.html.v8.1.27`.
@@ -71,6 +72,8 @@ upstream:
   codex:
     upstream-request-compression: true
     orphan-delegation-compatibility: true
+  claude:
+    upstream-request-compression: true
 ```
 
 Konto Codex ma włączone `websockets: true`, więc proxy łączy się z OpenAI przez WebSocket.
