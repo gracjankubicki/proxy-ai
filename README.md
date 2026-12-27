@@ -15,7 +15,7 @@ git clone https://github.com/gracjankubicki/proxy-ai.git
 cd proxy-ai
 git clone --branch codex/runtime-v8.1.39 --single-branch \
   https://github.com/gracjankubicki/CLIProxyAPI.git core
-git -C core checkout --detach fcc31eccbda41c160e40c135bee16f1b117c0baa
+git -C core checkout --detach 4c5c0c1fe516c98a215777294931ed7f512ec8e7
 ```
 
 Te komendy pobierają kod wersji uruchomionej 2026-12-27. Ścieżki w Compose
@@ -35,16 +35,70 @@ lokalnymi ustawieniami komputera; na nowej maszynie należy je ustawić ponownie
 
 ## Aktualny status — 2026-12-27
 
-Aktywnie działa `cliproxyapi-local:v8.1.39-candidate` (wersja `v8.1.39-account-discovery`), zbudowane na
-commicie `fcc31eccbda41c160e40c135bee16f1b117c0baa`: upstream `v8.1.39` z przeniesionymi lokalnymi
+Aktywnie działa `cliproxyapi-local:v8.1.39-codex-0.180-images` (wersja `v8.1.39-account-discovery`), zbudowane na
+commicie `4c5c0c1fe516c98a215777294931ed7f512ec8e7`: upstream `v8.1.39` z przeniesionymi lokalnymi
 poprawkami i discovery modeli kont. Panel to Management Center `v1.29.9` z lokalnymi dodatkami
 (zdejmowanie lokalnej blokady konta, synchronizacja modeli kont); źródła w `management-center/`.
 Produkcję i panel przełączono 2026-12-27 o 13:50:24 czasu Warszawy po zgodzie użytkownika.
-Główny checkout `core/` jest na gałęzi `codex/runtime-v8.1.39`. Proxy udostępnia 25 modeli.
+Główny checkout `core/` jest na gałęzi `codex/runtime-v8.1.39`. Proxy udostępnia 25 modeli czatu
+i 8 modeli obrazowych.
 Konto Claude `claude@helpfind.pl` ma unieważniony refresh token (od 2026-12-13) i wymaga ponownego logowania.
 Szczegóły i dowody: `docs/implementation-plans/cliproxyapi-v8.1.39-upgrade.md`. Rollback:
 `cliproxyapi-local:rollback-before-v8.1.39-20261227` (v8.1.27) i stary panel w
 `runtime/backups/upgrade-v8.1.39/management.html.v8.1.27`.
+
+### Obsługa funkcji Codexa 0.180.0 — wdrożona 2026-12-27
+
+Zmiany w `core/` względem commita `fcc31ecc`:
+
+- Discovery modeli kont przedstawia się OpenAI jako Codex `0.180.0` zamiast `0.169.0`. Dzięki temu
+  GPT-6.3 Astra dostaje tryb Persistent i dźwięk na wejściu.
+- Discovery zachowuje modele `gpt-image-*`. Wcześniej je gubiło i `/v1/images/generations` zwracało
+  `unknown provider for model gpt-image-2`.
+
+Numer wersji Codexa jest wpisany na stałe w `internal/accountmodels/catalog.go` (`ClientVersion`) oraz
+w `user-agent` w `runtime/config.yaml`. Po aktualizacji Codexa trzeba podnieść oba.
+
+Prywatny `runtime/config.yaml` ma dodatkowo poniższe ustawienia. Nie ma ich w `config.example.yaml`:
+
+```yaml
+oauth:
+  providers:
+    codex:
+      header-defaults:
+        user-agent: "codex-tui/0.180.0 (Mac OS 27.2.1; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
+upstream:
+  codex:
+    upstream-request-compression: true
+    orphan-delegation-compatibility: true
+```
+
+Konto Codex ma włączone `websockets: true`, więc proxy łączy się z OpenAI przez WebSocket.
+
+Konfiguracja klienta w `~/.codex/config.toml` zastępuje opisaną niżej wersję z 2026-11-16. Dwa pierwsze
+klucze muszą stać przed pierwszą sekcją. Klucz proxy jest teraz zapisany w tym pliku, a sekcji
+`[model_providers.proxy_ai.auth]` nie wolno łączyć z `requires_openai_auth`:
+
+```toml
+experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:8317/v1"
+experimental_realtime_ws_base_url = "http://127.0.0.1:8317/v1"
+
+[model_providers.proxy_ai]
+name = "OpenAI"
+base_url = "http://127.0.0.1:8317/v1"
+wire_api = "responses"
+requires_openai_auth = true
+supports_websockets = true
+supports_standalone_web_search = true
+http_headers = { "X-Api-Key" = "KLUCZ_Z_runtime/api-key.txt" }
+```
+
+Sprawdzone w `codex-cli 0.180.0`: tworzenie obrazu i skracanie rozmowy (GPT-6 Luna, Claude Haiku 5.5) oraz
+`apply_patch`, terminal, web search i MCP (GPT-6.3 Astra). Pełne `go test ./...` przeszło. Nie sprawdzono głosu,
+zadania w trybie Persistent ani aplikacji desktopowej.
+
+Rollback: obraz `cliproxyapi-local:rollback-before-codex-0.180-20261227` oraz kopie Compose i obu konfiguracji
+w `runtime/backups/codex-0.180/`.
 
 ### Stan z 2026-11-17 (historyczny)
 
